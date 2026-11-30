@@ -72,10 +72,18 @@ function prepareMaterialization(entry,raw,appointments,records){
   const patient=patientById(entry.patientId);if(!patient)return null;
   const appointment=existingRealAppointment(patient.id,entry,appointments);
   if(!appointment){entry.status='review';entry.reason='Atendimento real correspondente não confirmado na agenda clínica.';return null}
-  const sameSource=records.find(r=>r.source?.fileId===entry.fileId||r.id==='gmrec_'+entry.fileId);
-  if(sameSource&&sameSource.patientId!==patient.id){entry.status='review';entry.reason='Fonte já vinculada a outra identidade; revisão obrigatória.';return null}
-  const existing=sameSource||records.find(r=>r.patientId===patient.id&&(r.appointmentId===appointment.id||r.clinicalSessionId===(appointment.clinicalSessionId||appointment.id)||r.date===appointment.date));
-  if(existing){entry.status='covered';entry.recordId=existing.id;entry.appointmentId=appointment.id;return{appointment,record:existing,appointmentChanged:false,recordChanged:false}}
+  const key=appointment.clinicalSessionId||appointment.id;
+  const linked=r=>r.patientId===patient.id&&r.date===appointment.date&&Boolean(r.appointmentId===appointment.id||r.clinicalSessionId===key)&&(!r.appointmentId||r.appointmentId===appointment.id)&&(!r.clinicalSessionId||r.clinicalSessionId===key);
+  const sourceMatches=records.filter(r=>r.source?.fileId===entry.fileId||r.id==='gmrec_'+entry.fileId);
+  const anyLink=records.filter(r=>r.appointmentId===appointment.id||r.clinicalSessionId===key);
+  if(sourceMatches.length>1||sourceMatches.some(r=>!linked(r))||anyLink.length>1||anyLink.some(r=>!linked(r))){entry.status='review';entry.reason='Fonte ou vínculo clínico ambíguo; nenhuma alteração realizada.';return null}
+  const existing=anyLink[0]||null;
+  if(existing){
+    if(existing.source?.fileId&&existing.source.fileId!==entry.fileId){entry.status='review';entry.reason='Sessão possui outra fonte registrada; conferência profissional necessária.';return null}
+    if(!sourceMatches.length){entry.status='review';entry.reason='Registro preexistente preservado; confirmar correspondência com a fonte.';return null}
+    entry.status='covered';entry.recordId=existing.id;entry.appointmentId=appointment.id;return{appointment,record:existing,appointmentChanged:false,recordChanged:false}
+  }
+  if(records.some(r=>r.patientId===patient.id&&r.date===appointment.date&&!r.appointmentId&&!r.clinicalSessionId)){entry.status='review';entry.reason='Registro avulso na mesma data; vinculação exige conferência.';return null}
   const draft=buildClinicalDraft(raw,patient),at=nowISO();
   const record={id:'gmrec_'+entry.fileId,patientId:patient.id,appointmentId:appointment.id,clinicalSessionId:appointment.clinicalSessionId||appointment.id,title:draft.title,date:entry.meetingDate,time:entry.rawTime||entry.meetingTime,status:'Rascunho IA',text:draft.text,followup:draft.followup,requiresReview:true,createdAt:at,updatedAt:at,addenda:[],source:{type:'google-meet-gemini',fileId:entry.fileId,url:entry.url||'',title:entry.name||'',sourceModifiedAt:entry.modifiedTime,rawTime:entry.rawTime||entry.meetingTime,version:VERSION,clinicalPromptVersion:PROMPT_VERSION,aiSource:'Google Meet/Gemini'}};
   entry.status='materialized';entry.recordId=record.id;entry.appointmentId=appointment.id;
