@@ -1,15 +1,15 @@
 import {data,runtime,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic,deleteRecord} from './database.js';
+import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.js';
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity,parseCsv} from './clinical-intake-core-v310.mjs';
 
-const VERSION='1.1.0';
+const VERSION='1.1.1';
 const MANIFEST_NAME='RM_PATIENT_DATA_REPAIR_V2';
 const APPLIED_KEY='rm.patient.data.repair.v2.applied';
 const LINK_STORES=['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications'];
 const FIELD_DENY=new Set(['id','createdAt','updatedAt','status']);
 const arr=v=>Array.isArray(v)?v.filter(Boolean):[];
-let running=false,timer=null;
+let running=false,timer=null,rerun=false;
 
 function norm(v=''){return normalizeIdentity(String(v||''))}
 function digits(v=''){return String(v||'').replace(/\D/g,'')}
@@ -106,18 +106,27 @@ async function purgeSyntheticCandidates(){
   if(ids.has(runtime.selectedPatientId))runtime.selectedPatientId=null;
   return rows.length;
 }
+function exactPatientMatches(op){
+  const wanted=new Set(arr(op?.names).map(norm).filter(Boolean));
+  return arr(data.patients).filter(p=>p?.id&&p.status!=='Profissional'&&wanted.has(norm(p.name||p.preferredName)));
+}
+function safeExactTarget(patient){
+  return patient.status==='Inativo'&&!String(patient.code||'').trim()&&!digits(patient.cpf)&&!String(patient.email||'').trim()&&!digits(patient.phone);
+}
+async function eraseVerified(store,row){
+  if(runtime.locked||!runtime.key||runtime.integrityBlocked||globalThis.__rmSyncApplying)throw new Error('Cofre indisponível para exclusão verificada.');
+  await deleteRecord(store,row.id);
+  if(await getDecryptedById(store,row.id,runtime.key))throw new Error('Exclusão não confirmada na leitura do cofre.');
+  data[store]=arr(data[store]).filter(item=>item?.id!==row.id);
+}
 async function purgeExactPatients(op){
-  const wanted=new Set(arr(op?.names).map(norm).filter(Boolean));if(!wanted.size)return 0;
-  const patients=arr(data.patients).filter(p=>p?.id&&p.status!=='Profissional'&&(wanted.has(norm(p.name))||wanted.has(norm(p.preferredName))));
+  const targets=exactPatientMatches(op).filter(safeExactTarget);
   let removed=0;
-  for(const patient of patients){
+  for(const patient of targets){
     for(const store of LINK_STORES){
-      const linked=arr(data[store]).filter(row=>row?.patientId===patient.id);
-      for(const row of linked)if(row?.id)await deleteRecord(store,row.id);
-      if(linked.length)data[store]=arr(data[store]).filter(row=>row?.patientId!==patient.id);
+      for(const row of arr(data[store]).filter(row=>row?.patientId===patient.id&&row.id))await eraseVerified(store,row);
     }
-    await deleteRecord('patients',patient.id);
-    data.patients=arr(data.patients).filter(p=>p?.id!==patient.id);
+    await eraseVerified('patients',patient);
     if(runtime.selectedPatientId===patient.id)runtime.selectedPatientId=null;
     removed++;
   }
@@ -207,21 +216,52 @@ async function applyManifest(manifest,auth){
 
 async function forceCurrentIntake(){try{const mod=await import('./clinical-intake-runtime-v310.js');await mod.reconcileClinicalIntakes?.({reason:'patient-hygiene-v100',force:true})}catch(error){console.warn('Reconciliação de anamnese após higiene:',error?.message||error)}}
 async function run(){
-  if(running||runtime.locked||!runtime.key||!runtime.dataReady)return null;running=true;
+  if(running){rerun=true;return null}
+  if(runtime.locked||!runtime.key||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying)return null;
+  running=true;
+  const publish=status=>globalThis.__rmPatientHygieneStatus={version:VERSION,at:nowISO(),...status};
   try{
-    let changed=await purgeSyntheticCandidates(),manifestApplied=false,manifestId='';
+    let changed=0,manifestApplied=false,manifestId='',remaining=0,blocked=0,exactRemoved=0;
+    const heuristicCandidates=arr(data.patients).filter(syntheticCandidate).length;
     const auth=await loadWorkspaceAuthorization([DRIVE_READONLY_SCOPE]);
-    if(auth.ok){
-      const loaded=await loadManifest(auth);if(loaded){manifestId=loaded.file.id;const marker=`${loaded.file.id}:${loaded.file.modifiedTime||''}`;
-        if(localStorage.getItem(APPLIED_KEY)!==marker){changed+=await applyManifest(loaded.manifest,auth);localStorage.setItem(APPLIED_KEY,marker);manifestApplied=true}
-      }
+    if(!auth.ok)return publish({changed,heuristicCandidates,reason:'workspace-'+auth.reason});
+    const loaded=await loadManifest(auth);
+    if(!loaded)return publish({changed,heuristicCandidates,reason:'manifest-not-found'});
+    manifestId=loaded.file.id;
+    const marker=`${manifestId}:${loaded.file.modifiedTime||''}`;
+    const operations=arr(loaded.manifest?.operations);
+    const exact=operations.filter(op=>op?.type==='purgeExactPatients');
+    const other=operations.filter(op=>op?.type!=='purgeExactPatients');
+    if(localStorage.getItem(APPLIED_KEY)!==marker){
+      if(other.length)changed+=await applyManifest({...loaded.manifest,operations:other},auth);
+      localStorage.setItem(APPLIED_KEY,marker);
+      manifestApplied=true;
     }
-    if(changed){document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{kind:'patient-hygiene-v100',count:changed,at:nowISO()}}));window.__rmRender?.();setTimeout(()=>void forceCurrentIntake(),100)}
-    globalThis.__rmPatientHygieneStatus={version:VERSION,changed,manifestApplied,manifestId,at:nowISO()};return globalThis.__rmPatientHygieneStatus;
-  }catch(error){console.warn('Higiene privada de pacientes:',error?.message||error);globalThis.__rmPatientHygieneStatus={version:VERSION,error:String(error?.message||error),at:nowISO()};return null}
-  finally{running=false}
+    // Exact-name deletion is idempotent and must be checked again after every remote pull.
+    // Never replay unrelated repair operations and never auto-delete heuristic candidates.
+    for(const op of exact){
+      exactRemoved+=await purgeExactPatients(op);
+      const matches=exactPatientMatches(op);
+      remaining+=matches.length;
+      blocked+=matches.filter(p=>!safeExactTarget(p)).length;
+    }
+    changed+=exactRemoved;
+    if(changed){
+      document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{kind:'patient-hygiene-v100',count:changed,at:nowISO()}}));
+      window.__rmRender?.();
+      if(changed>exactRemoved)setTimeout(()=>void forceCurrentIntake(),100);
+    }
+    return publish({changed,manifestApplied,manifestId,exactRemoved,remaining,blocked,heuristicCandidates,reason:blocked?'identity-guard':remaining?'remaining-targets':'verified-local'});
+  }catch(error){
+    console.warn('Higiene privada de pacientes:',error?.message||error);
+    return publish({reason:'error',error:String(error?.message||error)});
+  }finally{running=false;if(rerun){rerun=false;schedule(250)}}
 }
 function schedule(delay=250){clearTimeout(timer);timer=setTimeout(()=>void run(),delay)}
 document.addEventListener('rm:data-ready',()=>schedule(250));
 document.addEventListener('rm:google-workspace-authorized',()=>schedule(150));
+document.addEventListener('rm:data-patched',event=>{
+  const stores=event.detail?.stores;
+  if(!Array.isArray(stores)||!stores.length||stores.includes('patients'))schedule(350);
+});
 globalThis.__rmPatientHygiene={version:VERSION,run,status:()=>globalThis.__rmPatientHygieneStatus||null};
