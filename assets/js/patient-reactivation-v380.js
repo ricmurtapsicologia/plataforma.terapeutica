@@ -1,10 +1,14 @@
 import {data,runtime,patientById,selectedPatient,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic} from './database.js';
+import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById,getAllDecrypted} from './database.js';
 import {addActivity} from './audit.js';
 import {modal,closeModal,toast,esc} from './ui.js';
 
 // Interface apenas; nomes e dados clínicos permanecem no cofre cifrado.
-const VERSION='3.9.2-reactivation-v380';
+const VERSION='3.9.2-reactivation-v381';
+const PURGE='rm-purge-test-patients-v381';
+const PURGE_CONFIRM='rm-confirm-test-purge-v381';
+const PURGE_STORES=['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications'];
+let purgeBusy=false;
 const ACTION='rm-reactivate-patient-v380';
 const CONFIRM='rm-confirm-reactivation-v380';
 let busy=false;
@@ -57,7 +61,67 @@ function decorateActionMenu(){
   if(schedule){schedule.disabled=true;schedule.title='Reative o cadastro para agendar uma sessão.';}
 }
 
-function decorate(){decorateCards();decorateSelected();decorateActionMenu();}
+function deletionCandidate(p){return Boolean(p?.id&&isInactive(p)&&!String(p.code||'').trim())}
+function purgeCandidates(){return data.patients.filter(deletionCandidate)}
+function decoratePurge(){
+  const root=document.getElementById('inactive-patients');
+  const old=document.getElementById('rm-purge-tests-v381');
+  if(!root||runtime.locked||runtime.route!=='patients'||!purgeCandidates().length){old?.remove();return}
+  if(old)return;
+  const button=document.createElement('button');
+  button.type='button';button.id='rm-purge-tests-v381';button.className='btn secondary';
+  button.dataset.action=PURGE;button.textContent='Excluir cadastros de teste';
+  button.style.margin='12px 0';
+  root.prepend(button);
+}
+function ensurePurgeReady(){
+  if(runtime.locked||!runtime.key||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying)
+    throw new Error('Cofre indisponível. Desbloqueie e aguarde a conclusão da sincronização.');
+}
+function promptPurge(){
+  ensurePurgeReady();
+  const candidates=purgeCandidates();
+  if(!candidates.length){toast('Não há cadastros inativos sem código.','info');return}
+  const options=candidates.map(p=>`<label class="flex gap-8" style="align-items:center;margin:10px 0"><input type="checkbox" data-rm-purge-id="${esc(p.id)}"><span data-sensitive>${esc(p.name||p.preferredName||'Sem nome')}</span></label>`).join('');
+  modal('Excluir cadastros de teste',
+    '<p>Marque exclusivamente os cadastros fictícios. A exclusão é definitiva. Pacientes com código ou ativos não podem ser selecionados.</p>'+options+
+    '<p class="small muted">Cadastros com registros clínicos, financeiros ou agenda vinculada ficam bloqueados para revisão individual. A exclusão será verificada no cofre local.</p>',
+    `<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="${PURGE_CONFIRM}">Excluir selecionados definitivamente</button>`);
+}
+async function purgeSelected(){
+  if(purgeBusy)return;
+  ensurePurgeReady();
+  const ids=[...new Set([...document.querySelectorAll('#modal-root [data-rm-purge-id]:checked')].map(el=>el.dataset.rmPurgeId))];
+  if(!ids.length){toast('Selecione os cadastros fictícios.','info');return}
+  purgeBusy=true;
+  const button=document.querySelector(`[data-action="${PURGE_CONFIRM}"]`);
+  if(button)button.disabled=true;
+  let removed=0,blocked=0;
+  try{
+    const linked=new Set();
+    for(const store of PURGE_STORES){
+      for(const row of await getAllDecrypted(store,runtime.key))if(row?.patientId)linked.add(row.patientId);
+    }
+    for(const id of ids){
+      ensurePurgeReady();
+      const p=await getDecryptedById('patients',id,runtime.key),memory=patientById(id);
+      if(!p||!memory||!deletionCandidate(p)||p.name!==memory.name||linked.has(id)){blocked++;continue}
+      await deleteRecord('patients',id);
+      if(await getDecryptedById('patients',id,runtime.key))throw new Error('Exclusão não confirmada pelo cofre.');
+      data.patients=data.patients.filter(row=>row?.id!==id);
+      if(runtime.selectedPatientId===id)runtime.selectedPatientId=null;
+      removed++;
+    }
+    if(removed){try{await addActivity('Cadastros de teste excluídos',{entity:'patients',details:`${removed} cadastro(s) selecionado(s) manualmente, sem vínculo clínico, removido(s) com verificação.`})}catch(error){console.warn('Auditoria da limpeza:',error?.message||error)}}
+    closeModal();
+    toast(`${removed} cadastro(s) excluído(s) e verificado(s). ${blocked} bloqueado(s) para revisão.`,blocked?'info':'success');
+  }finally{
+    purgeBusy=false;
+    window.__rmRender?.();
+    if(button?.isConnected)button.disabled=false;
+  }
+}
+function decorate(){decorateCards();decorateSelected();decorateActionMenu();decoratePurge();}
 
 function promptReactivation(id){
   const p=patientById(id);
@@ -103,6 +167,12 @@ document.addEventListener('click',event=>{
   const button=event.target.closest?.('[data-action]');
   if(!button)return;
   const action=button.dataset.action;
+  if(action===PURGE||action===PURGE_CONFIRM){
+    event.preventDefault();event.stopImmediatePropagation();
+    if(action===PURGE_CONFIRM)void purgeSelected().catch(error=>toast(error.message||'Falha na exclusão.','error'));
+    else try{promptPurge()}catch(error){toast(error.message||'Falha ao abrir exclusão.','error')}
+    return;
+  }
   if(action!==ACTION&&action!==CONFIRM)return;
   event.preventDefault();event.stopImmediatePropagation();
   if(action===CONFIRM)void reactivate(button.dataset.id||'').catch(error=>{console.error(error);toast(error.message||'Falha na reativação.','error');});
