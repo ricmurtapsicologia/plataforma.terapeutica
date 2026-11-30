@@ -22,24 +22,24 @@ Status inicial: ABERTO. EM REVISÃO não significa homologado.
 | HF-003 | Auditoria de registros e fontes | Bloqueado: cofre real |
 | HF-004 | Operações de escrita centralizadas | Aberto |
 | HF-005 | Bloqueio de escrita automática não autorizada | Em revisão: importador privado somente leitura |
-| HF-006 | Identidade inequívoca paciente/sessão | Em revisão: política de importação |
+| HF-006 | Identidade inequívoca paciente/sessão | Em revisão: identidade estável, vínculos Gemini e visão clínica |
 | HF-007 | Sincronização bidirecional | Bloqueado: dois dispositivos |
 | HF-008 | Segurança, privacidade, permissões | Aberto |
 | HF-009 | Classificação das fontes | Aberto |
-| HF-010 | Conciliação Meet/Drive/Gmail | Aberto |
+| HF-010 | Conciliação Meet/Drive/Gmail | Parcial: bloqueio de cobertura por data e fonte ambígua |
 | HF-011 | Recuperação seletiva | Bloqueado: cofre e versões originais |
 | HF-012 | Rascunhos de registros faltantes | Bloqueado: auditoria local |
 | HF-013 | Histórico e versionamento | Aberto |
 | HF-014 | Comparador de evidências e versões | Aberto |
 | HF-015 | Bloqueio de finalização automática | Em revisão: importador privado somente leitura |
-| HF-016 | Central de revisão | Aberto |
-| HF-017 | Cockpit Hoje | Aberto |
-| HF-018 | Paciente 360 | Aberto |
+| HF-016 | Central de revisão | Parcial: procedência e conferência no histórico |
+| HF-017 | Cockpit Hoje | Em revisão: cockpit Hoje integrado |
+| HF-018 | Paciente 360 | Em revisão: Paciente 360 integrado |
 | HF-019 | Navegação e ações | Aberto |
 | HF-020 | Pesquisa contextual local | Aberto |
 | HF-021 | Sistema visual | Aberto |
 | HF-022 | Responsividade | Aberto |
-| HF-023 | Briefing pré-sessão | Aberto |
+| HF-023 | Briefing pré-sessão | Em revisão: briefing exclui rascunhos e plano não validado |
 | HF-024 | Interface durante sessão | Aberto |
 | HF-025 | Notas rápidas seguras | Aberto |
 | HF-026 | Registro de intervenções | Aberto |
@@ -56,9 +56,9 @@ Status inicial: ABERTO. EM REVISÃO não significa homologado.
 | HF-037 | Padrões e hipóteses | Aberto |
 | HF-038 | Sugestões contextualizadas | Aberto |
 | HF-039 | Procedência e revisão | Aberto |
-| HF-040 | Livro-razão | Aberto |
+| HF-040 | Livro-razão | Parcial: conferência financeira por vínculo explícito |
 | HF-041 | Créditos e pacotes | Aberto |
-| HF-042 | Elegibilidade de cobrança | Aberto |
+| HF-042 | Elegibilidade de cobrança | Parcial: fila de revisão; nenhuma cobrança automática |
 | HF-043 | Projeções e renovação | Aberto |
 | HF-044 | Cobranças e recibos assistidos | Aberto |
 | HF-045 | Consolidação de módulos | Aberto |
@@ -74,3 +74,14 @@ A lógica das 18 verificações foi executada na preparação da branch; a execu
 
 ## Regras de publicação
 Branch de trabalho e PR draft; não fazer merge enquanto Gate P0 estiver aberto. Não substituir cofre real por fixtures nem testar restore destrutivo. Rollback de código não reverte dados, que exigem recuperação seletiva validada. Não enviar conteúdo clínico a serviços externos sem governança e autorização apropriadas.
+
+## Segunda etapa do candidato — UI e segurança
+
+- Cockpit Hoje: próximo atendimento, pendências acionáveis, sessões sem evolução e vínculos ambíguos.
+- Paciente 360: evolução finalizada vinculada, objetivos, plano validado, tarefas e próximo atendimento. A validação registrada não equivale a auditoria do conteúdo original.
+- Histórico: metadados de procedência e conferência, sem afirmar comprovação de autoria.
+- Briefing: utiliza somente evolução finalizada com vínculo inequívoco; não extrai ações de plano assistido não validado.
+- Gemini: rejeita associação ambígua e não marca cobertura somente pela data.
+- Financeiro: painel de conferência por vínculos explícitos; não efetua alocação, cobrança ou alteração do livro-razão.
+
+Verificação: 46 asserções sintéticas (18 importação, 18 visão clínica, 10 financeiro) executadas sobre o conteúdo relido da branch, com executor JavaScript isolado e asserções equivalentes. Verificação de sintaxe de oito módulos alterados (imports removidos para análise sintática); não equivale a execução Node integral, integração DOM, CI, Lighthouse ou E2E autenticado. Gate P0 permanece aberto; não houve publicação nem acesso ao cofre ativo.
