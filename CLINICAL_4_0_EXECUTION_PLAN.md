@@ -22,17 +22,17 @@ Status inicial: ABERTO. EM REVISÃO não significa homologado.
 | HF-003 | Auditoria de registros e fontes | Bloqueado: cofre real |
 | HF-004 | Operações de escrita centralizadas | Aberto |
 | HF-005 | Bloqueio de escrita automática não autorizada | Em revisão: importador privado somente leitura |
-| HF-006 | Identidade inequívoca paciente/sessão | Em revisão: identidade estável, vínculos Gemini e visão clínica |
+| HF-006 | Identidade inequívoca paciente/sessão | Em revisão: evento, sessão e conferência; aprovação vinculada à revisão da fonte |
 | HF-007 | Sincronização bidirecional | Bloqueado: dois dispositivos |
 | HF-008 | Segurança, privacidade, permissões | Aberto |
-| HF-009 | Classificação das fontes | Aberto |
-| HF-010 | Conciliação Meet/Drive/Gmail | Parcial: bloqueio de cobertura por data e fonte ambígua |
+| HF-009 | Classificação das fontes | Parcial: triagem conservadora de fonte institucional e resumo indisponível |
+| HF-010 | Conciliação Meet/Drive/Gmail | Em revisão: consulta Calendar/Meet, transcrições paginadas e recuperação Gmail/Drive |
 | HF-011 | Recuperação seletiva | Bloqueado: cofre e versões originais |
 | HF-012 | Rascunhos de registros faltantes | Bloqueado: auditoria local |
 | HF-013 | Histórico e versionamento | Aberto |
 | HF-014 | Comparador de evidências e versões | Aberto |
 | HF-015 | Bloqueio de finalização automática | Em revisão: importador privado somente leitura |
-| HF-016 | Central de revisão | Parcial: procedência e conferência no histórico |
+| HF-016 | Central de revisão | Parcial: procedência, visualização de evidências e fila de fontes recuperadas |
 | HF-017 | Cockpit Hoje | Em revisão: cockpit Hoje integrado |
 | HF-018 | Paciente 360 | Em revisão: Paciente 360 integrado |
 | HF-019 | Navegação e ações | Aberto |
@@ -85,3 +85,13 @@ Branch de trabalho e PR draft; não fazer merge enquanto Gate P0 estiver aberto.
 - Financeiro: painel de conferência por vínculos explícitos; não efetua alocação, cobrança ou alteração do livro-razão.
 
 Verificação: 46 asserções sintéticas (18 importação, 18 visão clínica, 10 financeiro) executadas sobre o conteúdo relido da branch, com executor JavaScript isolado e asserções equivalentes. Verificação de sintaxe de oito módulos alterados (imports removidos para análise sintática); não equivale a execução Node integral, integração DOM, CI, Lighthouse ou E2E autenticado. Gate P0 permanece aberto; não houve publicação nem acesso ao cofre ativo.
+
+## Terceira etapa — integração ampliada de fontes
+
+- Autorização opcional explícita para Meet e Gmail; os escopos de leitura não são requisito da operação básica. O Gmail concede escopo amplo, embora a consulta do aplicativo seja delimitada por remetente e janela da sessão.
+- Consulta selecionada pelo profissional: evento Calendar por ID, código Meet, intervalo real e conferência única; recuperação paginada de participantes e entradas de transcrição, sem persistir o texto integral.
+- Gmail: busca por notificações Gemini, validação de links Docs, leitura no Drive e apresentação de candidatos da data; encaminhamento explícito à fila, sem vincular automaticamente.
+- Conciliação: documentos renomeados e data no cabeçalho; classificação conservadora e bloqueio de síntese insuficiente; vínculo explícito com sessão realizada ou código compatível, sem aprendizado automático de aliases. Confirmação manual vinculada à revisão do documento.
+- Transcrição é fonte de conferência; ainda não há síntese clínica automática baseada no conteúdo integral nem comprovação de presença individual. O rascunho permanece derivado de resumo/detalhes e exige revisão. Não há reescrita de prontuários finalizados.
+- Referências: https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords/list ; https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords.transcripts.entries/list ; https://developers.google.com/workspace/gmail/api/guides/list-messages.
+- 18 novos cenários sintéticos aprovados em executor JavaScript isolado, sem prova de integração com APIs reais. A disponibilidade de APIs, escopos, retenção dos artefatos, OAuth, UI autenticada e fluxo completo permanecem dependentes de homologação. Gate P0 permanece aberto.
