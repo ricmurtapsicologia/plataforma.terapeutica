@@ -39,6 +39,7 @@ export const RUNTIME_PHASES=[
       ['../gemini-sharing-guard-v250.js','Gate de privacidade do Gemini'],
       ['../public-clinical-storage-guard-v251.js','Gate de storage clínico público'],
       ['../clinical-reconcile-v270.js','Google Meet/Gemini · pipeline único'],
+      ['../clinical-source-evidence-runtime-v400.js','Conferência clínica Calendar · Meet · Gmail · Drive'],
       ['../gemini-auto-associate-v342.js','Associação automática Gemini por agenda'],
       ['../gemini-historical-identity-repair-v272.js','Reparo cifrado de identidades históricas Gemini'],
       ['../ai-record-review-v220.js','Revisão de prontuário assistido'],
