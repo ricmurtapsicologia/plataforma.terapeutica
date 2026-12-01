@@ -3,7 +3,7 @@ import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.j
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity,parseCsv} from './clinical-intake-core-v310.mjs';
 
-const VERSION='1.1.1';
+const VERSION='1.1.2';
 const MANIFEST_NAME='RM_PATIENT_DATA_REPAIR_V2';
 const APPLIED_KEY='rm.patient.data.repair.v2.applied';
 const LINK_STORES=['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications'];
@@ -200,6 +200,54 @@ async function upsertGeminiSessionRecord(op){
   return Number(appointmentChanged)+Number(recordChanged);
 }
 
+// Private, source-identified historical encounters; no patient data in the public bundle.
+async function reconcileVerifiedMeetSession(op){
+  const patient=resolvePatient(op?.patientMatch),fileId=String(op?.sourceFileId||'').trim(),date=String(op?.date||''),time=String(op?.time||''),eventId=String(op?.calendarEventId||''),at=nowISO();
+  const report=(reason,changed=0)=>({date,reason,changed});
+  if(!patient)return report('patient-not-unique');
+  if(!fileId||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time)||!String(op?.text||'').trim())return report('invalid-source');
+  if(runtime.locked||!runtime.key||runtime.integrityBlocked||globalThis.__rmSyncApplying)return report('vault-unavailable');
+  const appts=arr(data.appointments),records=arr(data.records);
+  const ids=row=>[row?.source?.fileId,row?.gemini?.fileId].filter(Boolean);
+  const bySource=(row,prefix)=>ids(row).includes(fileId)||row?.id===prefix+fileId;
+  const sourceAppts=appts.filter(a=>bySource(a,'gmappt_')),sourceRecords=records.filter(r=>bySource(r,'gmrec_'));
+  if([...sourceAppts,...sourceRecords].some(row=>row.patientId!==patient.id))return report('source-owner-conflict');
+  if(sourceAppts.length>1||sourceRecords.length>1)return report('duplicate-source');
+  const sourceRecord=sourceRecords[0];
+  const eventMatches=eventId?appts.filter(a=>a.calendarEventId===eventId):[];
+  if(eventMatches.length>1||eventMatches.some(a=>a.patientId!==patient.id))return report('calendar-identity-conflict');
+  const linked=sourceRecord?.appointmentId?appts.find(a=>a.id===sourceRecord.appointmentId):null;
+  if(linked&&(linked.patientId!==patient.id||ids(linked).some(id=>id!==fileId)))return report('record-link-conflict');
+  const identified=[sourceAppts[0],eventMatches[0],linked].filter(Boolean);
+  if(new Set(identified.map(a=>a.id)).size>1)return report('appointment-identity-conflict');
+  const sameDay=appts.filter(a=>a.patientId===patient.id&&a.date===date&&a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou');
+  if(!identified.length&&sameDay.length>1)return report('ambiguous-date');
+  const appointment=identified[0]||sameDay[0]||null;
+  if(appointment&&(ids(appointment).some(id=>id!==fileId)||sameDay.some(a=>a.id!==appointment.id)))return report('appointment-source-or-duplicate-conflict');
+  if(appointment?.clinicalSessionState==='Em atendimento')return report('active-session');
+  const appointmentId=appointment?.id||'gmappt_'+fileId;
+  const relevant=records.filter(r=>r.patientId===patient.id&&(r.appointmentId===appointmentId||r.clinicalSessionId===appointment?.clinicalSessionId&&Boolean(appointment?.clinicalSessionId)||r.date===date&&!r.appointmentId&&!r.clinicalSessionId));
+  if(relevant.some(r=>ids(r).some(id=>id!==fileId)))return report('record-source-conflict');
+  const recordCandidates=[...new Map([sourceRecord,...relevant].filter(Boolean).map(r=>[r.id,r])).values()];
+  if(recordCandidates.length>1)return report('ambiguous-record');
+  const record=recordCandidates[0]||null,final=record?.status==='Finalizado';
+  if(final&&(record.date!==date||record.appointmentId&&record.appointmentId!==appointmentId||op.encounterType==='collateral_family'&&record.encounterType!=='collateral_family'))return report('final-record-review');
+  const collateral=op.encounterType==='collateral_family';
+  const sourceStartedAt=String(op.sourceStartedAt||meetingIso(date,time)),sourceUrl=String(op.sourceUrl||''),sourceModifiedAt=String(op.sourceModifiedAt||'');
+  const source={type:'google-meet-gemini',kind:'gemini-meet-notes',fileId,url:sourceUrl,sourceStartedAt,sourceModifiedAt,transcriptDurationSeconds:Number(op.transcriptDurationSeconds)||null};
+  const encounter={encounterType:collateral?'collateral_family':'individual',patientPresent:!collateral,...(collateral?{interlocutor:String(op.interlocutor||'')}:{})};
+  const nextAppointment={...(appointment||{id:appointmentId,patientId:patient.id,modality:'On-line',recurrence:'Avulso',duration:Math.round(Number(op.transcriptDurationSeconds||3000)/60),createdAt:sourceStartedAt}),date,time:appointment?.date===date&&appointment?.time?appointment.time:String(op.scheduledTime||time),status:'Realizada',attendanceStatus:collateral?'':'Presente',...encounter,source:{...(appointment?.source||{}),...source},gemini:{...(appointment?.gemini||{}),fileId,url:sourceUrl,meetingDate:date,meetingTime:time,rawTime:time,sourceModifiedAt},...(eventId?{calendarEventId:eventId}:{})};
+  const placeholder=!String(record?.text||'').trim()||String(record?.text||'').trim()==='Não há prontuário.'||record?.source?.type==='missing-record-placeholder';
+  const manualDraft=record&&!final&&!placeholder&&!bySource(record,'gmrec_');
+  const nextRecord=final||manualDraft?null:{...(record||{id:'gmrec_'+fileId,patientId:patient.id,createdAt:sourceStartedAt,addenda:[]}),appointmentId,clinicalSessionId:nextAppointment.clinicalSessionId||appointmentId,date,time,title:String(op.title||'Evolução de sessão'),text:String(op.text),followup:String(op.followup||''),status:'Rascunho IA',requiresReview:true,...encounter,source:{...(record?.source||{}),...source}};
+  const changed=(old,next)=>next&&(!old||JSON.stringify(old)!==JSON.stringify(next));
+  const aChanged=changed(appointment,nextAppointment),rChanged=changed(record,nextRecord),writes=[];
+  if(aChanged)writes.push({storeName:'appointments',values:[{...nextAppointment,updatedAt:at}]});
+  if(rChanged)writes.push({storeName:'records',values:[{...nextRecord,updatedAt:at}]});
+  if(writes.length){await bulkPutEncryptedAtomic(writes,runtime.key,{verify:true});for(const batch of writes)for(const row of batch.values)upsertLocal(batch.storeName,row)}
+  return report(final?'final-preserved':manualDraft?'manual-draft-review':'verified-local',Number(aChanged)+Number(rChanged));
+}
+
 async function applyManifest(manifest,auth){
   let changed=0;
   for(const op of arr(manifest?.operations)){
@@ -221,7 +269,7 @@ async function run(){
   running=true;
   const publish=status=>globalThis.__rmPatientHygieneStatus={version:VERSION,at:nowISO(),...status};
   try{
-    let changed=0,manifestApplied=false,manifestId='',remaining=0,blocked=0,exactRemoved=0;
+    let changed=0,manifestApplied=false,manifestId='',remaining=0,blocked=0,exactRemoved=0,sessionChanged=0;
     const heuristicCandidates=arr(data.patients).filter(syntheticCandidate).length;
     const auth=await loadWorkspaceAuthorization([DRIVE_READONLY_SCOPE]);
     if(!auth.ok)return publish({changed,heuristicCandidates,reason:'workspace-'+auth.reason});
@@ -231,7 +279,8 @@ async function run(){
     const marker=`${manifestId}:${loaded.file.modifiedTime||''}`;
     const operations=arr(loaded.manifest?.operations);
     const exact=operations.filter(op=>op?.type==='purgeExactPatients');
-    const other=operations.filter(op=>op?.type!=='purgeExactPatients');
+    const verified=operations.filter(op=>op?.type==='reconcileVerifiedMeetSession');
+    const other=operations.filter(op=>!['purgeExactPatients','reconcileVerifiedMeetSession'].includes(op?.type));
     if(localStorage.getItem(APPLIED_KEY)!==marker){
       if(other.length)changed+=await applyManifest({...loaded.manifest,operations:other},auth);
       localStorage.setItem(APPLIED_KEY,marker);
@@ -245,13 +294,15 @@ async function run(){
       remaining+=matches.length;
       blocked+=matches.filter(p=>!safeExactTarget(p)).length;
     }
-    changed+=exactRemoved;
+    const sessionResults=[];
+    for(const op of verified){const result=await reconcileVerifiedMeetSession(op);sessionResults.push(result);sessionChanged+=result.changed}
+    changed+=exactRemoved+sessionChanged;
     if(changed){
       document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{kind:'patient-hygiene-v100',count:changed,at:nowISO()}}));
       window.__rmRender?.();
-      if(changed>exactRemoved)setTimeout(()=>void forceCurrentIntake(),100);
+      if(changed>exactRemoved+sessionChanged)setTimeout(()=>void forceCurrentIntake(),100);
     }
-    return publish({changed,manifestApplied,manifestId,exactRemoved,remaining,blocked,heuristicCandidates,reason:blocked?'identity-guard':remaining?'remaining-targets':'verified-local'});
+    return publish({changed,manifestApplied,manifestId,exactRemoved,remaining,blocked,heuristicCandidates,sessionResults,reason:blocked?'identity-guard':remaining?'remaining-targets':'verified-local'});
   }catch(error){
     console.warn('Higiene privada de pacientes:',error?.message||error);
     return publish({reason:'error',error:String(error?.message||error)});
