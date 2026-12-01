@@ -3,7 +3,7 @@ import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.j
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity,parseCsv} from './clinical-intake-core-v310.mjs';
 
-const VERSION='1.1.2';
+const VERSION='1.1.3';
 const MANIFEST_NAME='RM_PATIENT_DATA_REPAIR_V2';
 const APPLIED_KEY='rm.patient.data.repair.v2.applied';
 const LINK_STORES=['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications'];
@@ -248,6 +248,26 @@ async function reconcileVerifiedMeetSession(op){
   return report(final?'final-preserved':manualDraft?'manual-draft-review':'verified-local',Number(aChanged)+Number(rChanged));
 }
 
+async function rectifyFinalMeetRecord(op){
+  const patient=resolvePatient(op?.patientMatch),date=String(op?.date||''),fileId=String(op?.sourceFileId||''),correctionId=String(op?.correctionId||''),expected=norm(op?.expectedText||'');
+  const report=(reason,changed=0)=>({date,reason,changed});
+  if(!patient||!fileId||!correctionId||!expected||!String(op?.text||'').trim())return report('invalid-correction');
+  if(runtime.locked||!runtime.key||runtime.integrityBlocked||globalThis.__rmSyncApplying)return report('vault-unavailable');
+  const matches=arr(data.records).filter(r=>r.patientId===patient.id&&r.date===date&&r.status==='Finalizado'&&norm(r.text).includes(expected));
+  if(matches.length!==1)return report('correction-target-not-unique');
+  const r=matches[0],sourceIds=[r.source?.fileId,r.gemini?.fileId].filter(Boolean);
+  if(sourceIds.some(id=>id!==fileId))return report('correction-source-conflict');
+  if(arr(r.addenda).some(a=>a.id===correctionId))return report('correction-already-present');
+  const at=nowISO();
+  const ad={id:correctionId,at,reason:String(op.reason||'Retificação de conteúdo'),text:String(op.text),source:{type:'google-meet-gemini',fileId,url:String(op.sourceUrl||'')},kind:'clinical-rectification',requiresReview:true};
+  const next={...r,addenda:[...arr(r.addenda),ad],updatedAt:at};
+  await bulkPutEncryptedAtomic([{storeName:'records',values:[next]}],runtime.key,{verify:true});
+  const check=await getDecryptedById('records',r.id,runtime.key);
+  if(!check||check.text!==r.text||!arr(check.addenda).some(a=>a.id===correctionId&&a.text===ad.text))throw Error('Retificação não confirmada no cofre.');
+  upsertLocal('records',check);
+  return report('correction-added-for-review',1);
+}
+
 async function applyManifest(manifest,auth){
   let changed=0;
   for(const op of arr(manifest?.operations)){
@@ -280,7 +300,8 @@ async function run(){
     const operations=arr(loaded.manifest?.operations);
     const exact=operations.filter(op=>op?.type==='purgeExactPatients');
     const verified=operations.filter(op=>op?.type==='reconcileVerifiedMeetSession');
-    const other=operations.filter(op=>!['purgeExactPatients','reconcileVerifiedMeetSession'].includes(op?.type));
+    const corrections=operations.filter(op=>op?.type==='rectifyFinalMeetRecord');
+    const other=operations.filter(op=>!['purgeExactPatients','reconcileVerifiedMeetSession','rectifyFinalMeetRecord'].includes(op?.type));
     if(localStorage.getItem(APPLIED_KEY)!==marker){
       if(other.length)changed+=await applyManifest({...loaded.manifest,operations:other},auth);
       localStorage.setItem(APPLIED_KEY,marker);
@@ -296,6 +317,7 @@ async function run(){
     }
     const sessionResults=[];
     for(const op of verified){const result=await reconcileVerifiedMeetSession(op);sessionResults.push(result);sessionChanged+=result.changed}
+    for(const op of corrections){const result=await rectifyFinalMeetRecord(op);sessionResults.push(result);sessionChanged+=result.changed}
     changed+=exactRemoved+sessionChanged;
     if(changed){
       document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{kind:'patient-hygiene-v100',count:changed,at:nowISO()}}));
