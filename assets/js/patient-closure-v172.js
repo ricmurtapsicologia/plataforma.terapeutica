@@ -1,8 +1,8 @@
 import {data,runtime,selectedPatient,todayISO,nowISO} from './state.js';
 import {putEncrypted,bulkPutEncryptedAtomic} from './database.js';
-import {appointmentIsPerformed,appointmentIsCancelled,paymentsForAppointment} from './payment-status-v322.mjs';
+import {appointmentIsPerformed,appointmentIsCancelled} from './payment-status-v322.mjs';
 import {linkedRecords} from './clinical-documentation-policy-v374.mjs';
-import {modal,closeModal,toast,fmtDate} from './ui.js';
+import {modal,closeModal,toast,fmtDate,esc} from './ui.js';
 import {assert} from './validation.js';
 
 const arr=v=>Array.isArray(v)?v.filter(Boolean):[];
@@ -42,7 +42,7 @@ async function saveStatusAndAgenda(p,status,date,cancel){
 function showInactivationModal(){
   const p=selectedPatient();assert(p&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
   const count=appointmentsFromClosure(p.id,todayISO()).length;
-  modal('Inativar paciente',`<p>Retira o paciente do acompanhamento ativo. Prontuários, anamnese, plano, pagamentos e histórico serão preservados.</p><label class="flex gap-8 mt-12"><input type="checkbox" id="rm-inactivate-cancel" checked>Cancelar ${count} agendamento(s) futuro(s) ainda não realizado(s)</label><p class="small muted mt-12">A sincronização com a agenda depende da conexão Google. A reativação não recria sessões.</p>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="confirm-inactivate-patient" data-id="${p.id.replace(/[^a-zA-Z0-9_-]/g,'')}">Confirmar inativação</button>`);
+  modal('Inativar paciente',`<p>Retira o paciente do acompanhamento ativo. Prontuários, anamnese, plano, pagamentos e histórico serão preservados.</p><label class="flex gap-8 mt-12"><input type="checkbox" id="rm-inactivate-cancel" checked>Cancelar ${count} agendamento(s) futuro(s) ainda não realizado(s)</label><p class="small muted mt-12">A sincronização com a agenda depende da conexão Google. A reativação não recria sessões.</p>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="confirm-inactivate-patient" data-id="${esc(p.id)}">Confirmar inativação</button>`);
 }
 async function inactivatePatient(id){
   const p=selectedPatient();assert(p&&p.id===id&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
@@ -87,7 +87,7 @@ async function normalizeClosedPatient(p){
 }
 
 async function enforceClosedPatientScheduleInvariant(){
-  if(enforcingClosedSchedules||!runtime.key||runtime.locked)return 0;
+  if(enforcingClosedSchedules||!runtime.key||runtime.locked||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying)return 0;
   enforcingClosedSchedules=true;
   let removed=0;
   try{
