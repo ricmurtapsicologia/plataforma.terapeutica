@@ -72,26 +72,33 @@ export async function getMeta(key){const db=await openDatabase(),tx=db.transacti
 export async function setMeta(key,value){const db=await openDatabase(),tx=db.transaction('meta','readwrite'),done=txDone(tx);tx.objectStore('meta').put({key,value});await done}
 export async function getAllMeta(){const db=await openDatabase(),tx=db.transaction('meta','readonly'),done=txDone(tx),all=await requestAsPromise(tx.objectStore('meta').getAll());await done;return Object.fromEntries(all.map(x=>[x.key,x.value]))}
 
-async function clearTombstone(storeName,id){
-  if(!id)return;
-  const current=await getMeta('syncTombstones');
-  if(!Array.isArray(current)||!current.some(t=>t?.storeName===storeName&&t?.id===id))return;
-  await setMeta('syncTombstones',current.filter(t=>!(t?.storeName===storeName&&t?.id===id)));
-}
+const tombKey=(store,id)=>store+':'+id;
+const permanentTomb=t=>t?.permanent===true;
+function retainTombstones(list){return [...list.filter(permanentTomb),...list.filter(t=>!permanentTomb(t)).slice(-10000)]}
+async function readTombstonesIn(tx){const saved=await requestAsPromise(tx.objectStore('meta').get('syncTombstones'));return Array.isArray(saved?.value)?saved.value:[]}
+function writeTombstonesIn(tx,list){tx.objectStore('meta').put({key:'syncTombstones',value:retainTombstones(list)})}
+async function clearTombstone(storeName,id){return clearTombstones([{storeName,id}])}
 async function clearTombstones(entries){
-  const pairs=entries.filter(x=>x?.storeName&&x?.id);
-  if(!pairs.length)return;
-  const current=await getMeta('syncTombstones');
-  if(!Array.isArray(current)||!current.length)return;
-  const keys=new Set(pairs.map(x=>`${x.storeName}:${x.id}`));
-  const next=current.filter(t=>!keys.has(`${t?.storeName||''}:${t?.id||''}`));
-  if(next.length!==current.length)await setMeta('syncTombstones',next);
+  const keys=new Set(entries.filter(x=>x?.storeName&&x?.id).map(x=>tombKey(x.storeName,x.id)));
+  if(!keys.size)return;
+  const db=await openDatabase(),tx=db.transaction('meta','readwrite'),done=txDone(tx),current=await readTombstonesIn(tx);
+  const next=current.filter(t=>permanentTomb(t)||!keys.has(tombKey(t.storeName,t.id)));
+  if(next.length!==current.length)writeTombstonesIn(tx,next);
+  await done;
+}
+function withDeletedTombstone(current,storeName,id,permanent=false){
+  const existing=current.find(t=>t.storeName===storeName&&t.id===id&&permanentTomb(t));
+  return [...current.filter(t=>t.storeName!==storeName||t.id!==id),existing||{storeName,id,deletedAt:new Date().toISOString(),...(permanent?{permanent:true}:{})}];
 }
 async function recordTombstone(storeName,id){
   if(!id)return;
-  const saved=await getMeta('syncTombstones'),current=Array.isArray(saved)?[...saved]:[];
-  const deletedAt=new Date().toISOString(),filtered=current.filter(t=>!(t?.storeName===storeName&&t?.id===id));
-  filtered.push({storeName,id,deletedAt});await setMeta('syncTombstones',filtered.slice(-10000));
+  const db=await openDatabase(),tx=db.transaction('meta','readwrite'),done=txDone(tx);
+  writeTombstonesIn(tx,withDeletedTombstone(await readTombstonesIn(tx),storeName,id));
+  await done;
+}
+async function assertNoPermanentWrites(tx,entries,done){
+  const blocked=new Set((await readTombstonesIn(tx)).filter(permanentTomb).map(t=>tombKey(t.storeName,t.id)));
+  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id)))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador sintético excluído definitivamente.')}
 }
 
 function validateWrite(storeName,value){
@@ -134,7 +141,8 @@ export async function unlockVault(password){
 
 export async function putEncrypted(storeName,value,key){
   const prepared=await prepareEncryptedRow(storeName,value,key);
-  const db=await openDatabase(),tx=db.transaction(storeName,'readwrite'),done=txDone(tx);
+  const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx);
+  await assertNoPermanentWrites(tx,[prepared],done);
   tx.objectStore(storeName).put(prepared.row);
   await done;
   await clearTombstone(storeName,value.id);
@@ -144,7 +152,8 @@ export async function putEncrypted(storeName,value,key){
 export async function bulkPutEncrypted(storeName,values,key){
   const prepared=await prepareBatch(storeName,values,key);
   if(!prepared.length)return;
-  const db=await openDatabase(),tx=db.transaction(storeName,'readwrite'),done=txDone(tx),store=tx.objectStore(storeName);
+  const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),store=tx.objectStore(storeName);
+  await assertNoPermanentWrites(tx,prepared,done);
   for(const item of prepared)store.put(item.row);
   await done;
   await clearTombstones(prepared);
@@ -169,7 +178,8 @@ export async function bulkPutEncryptedAtomic(batches,key,{verify=false}={}){
     normalized.push(...items);stores.add(storeName);
   }
   if(!normalized.length)return{counts:{},verified:true};
-  const db=await openDatabase(),names=[...stores],tx=db.transaction(names,'readwrite'),done=txDone(tx);
+  const db=await openDatabase(),names=['meta',...stores],tx=db.transaction(names,'readwrite'),done=txDone(tx);
+  await assertNoPermanentWrites(tx,normalized,done);
   for(const item of normalized)tx.objectStore(item.storeName).put(item.row);
   await done;
   await clearTombstones(normalized);
@@ -197,7 +207,7 @@ export async function getAllDecrypted(storeName,key){
   }
   return decoded;
 }
-export async function deleteRecord(storeName,id){assertMutationAllowed();const db=await openDatabase(),tx=db.transaction(storeName,'readwrite'),done=txDone(tx);tx.objectStore(storeName).delete(id);await done;await recordTombstone(storeName,id);notifyChange(storeName,id,'delete')}
+export async function deleteRecord(storeName,id,{permanent=false}={}){assertMutationAllowed();if(!STORE_NAMES.includes(storeName)||!id)throw Error('Identificador de exclusão inválido.');const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),current=await readTombstonesIn(tx);tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete')}
 export async function clearStore(storeName){
   assertMutationAllowed();
   const db=await openDatabase(),readTx=db.transaction(storeName,'readonly'),readDone=txDone(readTx),rows=await requestAsPromise(readTx.objectStore(storeName).getAll());await readDone;
@@ -208,7 +218,7 @@ export async function clearAll(){const db=await openDatabase(),tx=db.transaction
 export async function exportRawDatabase(){const db=await openDatabase(),stores={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){stores[name]=[];continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);stores[name]=await requestAsPromise(tx.objectStore(name).getAll());await done}return{format:'rm-local-backup',version:4,exportedAt:new Date().toISOString(),meta:await getAllMeta(),stores}}
 export async function importRawDatabase(payload){
   if(!['rm-local-backup','rmvault-indexed'].includes(payload?.format)||!payload.meta?.vault||!payload.stores)throw new Error('Backup incompatível.');
-  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);tx.objectStore('meta').clear();for(const [key,value] of Object.entries(payload.meta))tx.objectStore('meta').put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])store.put(row)}await done;
+  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&currentVault.verifier===payload.meta.vault?.verifier;const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||String(t.deletedAt)>String(prior.deletedAt))permanent.set(k,t)}const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()]);metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id)))store.put(row)}await done;
 }
 export async function rawStoreCounts(){const db=await openDatabase(),out={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){out[name]=0;continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);out[name]=await requestAsPromise(tx.objectStore(name).count());await done}return out}
 export async function dumpDecrypted(key){const out={};for(const name of STORE_NAMES)out[name]=await getAllDecrypted(name,key);return out}
