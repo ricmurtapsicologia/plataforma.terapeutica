@@ -1,78 +1,64 @@
-import {runtime,selectedPatient} from './state.js';
-import {esc} from './ui.js';
-
-const VERSION='3.6.1-ux';
-const PRIMARY_NAV=[
-  ['summary','Visão geral'],
-  ['timeline','Sessões'],
-  ['atendimento','Atendimento'],
-  ['records','Prontuário'],
-  ['plans','Plano'],
-  ['finance','Financeiro'],
+import {runtime,selectedPatient,data} from './state.js';
+import {esc,toast} from './ui.js';
+const VERSION='3.9.5-single-workspace';
+const GROUPS=[
+ ['summary','Visão geral',[['summary','Continuidade'],['consents','Cadastro e consentimentos']]],
+ ['timeline','Sessões',[['timeline','Histórico de sessões']]],
+ ['atendimento','Atendimento',[['atendimento','Estação clínica']]],
+ ['records','Prontuário',[['records','Evoluções'],['intake','Anamnese'],['notes','Notas técnicas']]],
+ ['plans','Plano',[['plans','Plano e objetivos'],['formulation','Formulação TCC/TE'],['tasks','Tarefas'],['materials','Materiais']]],
+ ['finance','Financeiro',[['finance','Financeiro']]],
+ ['documents','Documentos',[['documents','Documentos e emissão'],['communications','Comunicações e histórico'],['consents','Consentimentos']]]
 ];
-const MORE_NAV=[
-  ['intake','Anamnese'],
-  ['notes','Notas restritas'],
-  ['formulation','Formulação TCC'],
-  ['tasks','Tarefas'],
-  ['materials','Materiais'],
-  ['documents','Documentos'],
-  ['communications','Comunicações'],
-  ['consents','Consentimentos'],
-];
+const groupFor=tab=>tab==='consents'?GROUPS[6]:GROUPS.find(g=>g[2].some(([id])=>id===tab))||GROUPS[0];
 let timer=null;
-
+function button(id,label,current,cls='tab'){return `<button type="button" class="${cls} ${id===current?'active':''}" data-action="patient-tab" data-tab="${id}" ${id===current?'aria-current="page"':''}>${esc(label)}</button>`}
 function simplifyHeader(){
-  if(runtime.route!=='patients'||!selectedPatient())return;
-  const host=document.querySelector('.patient-context .flex.gap-8.wrap,.patient-context .flex');
-  if(!host)return;
-  for(const b of [...host.querySelectorAll('button')]){
-    const a=b.dataset.action||'';
-    const keep=a==='schedule-selected-patient'||a==='choose-patient'||Boolean(b.dataset.v3ActionMenu);
-    if(!keep)b.hidden=true;
-  }
-  const schedule=host.querySelector('[data-action="schedule-selected-patient"]');
-  if(schedule)schedule.textContent='Agendar sessão';
-  const choose=host.querySelector('[data-action="choose-patient"]');
-  if(choose)choose.textContent='Trocar paciente';
+ const p=selectedPatient(),host=document.querySelector('#patient-workspace .patient-context .flex.gap-8.wrap');
+ if(!p||!host)return;
+ const inactive=['Inativo','Encerrado','Arquivado'].includes(p.status);
+ for(const b of host.querySelectorAll('button')){
+  const a=b.dataset.action||'';
+  b.hidden=!['schedule-selected-patient','choose-patient','edit-patient','inactivate-patient','end-patient-care','rm-reactivate-patient-v380'].includes(a)||(a==='schedule-selected-patient'&&inactive)||(a==='inactivate-patient'&&inactive)||(a==='end-patient-care'&&['Encerrado','Arquivado'].includes(p.status));
+ }
+ const add=(action,label,kind='secondary')=>{if(host.querySelector('[data-action="'+action+'"]'))return;const b=document.createElement('button');b.type='button';b.className='btn '+kind;b.dataset.action=action;b.dataset.id=p.id;b.textContent=label;host.append(b)};
+ add('edit-patient','Editar cadastro');
+ if(!inactive)add('inactivate-patient','Inativar paciente');
+ if(p.status==='Inativo')add('rm-reactivate-patient-v380','Reativar paciente');
+ if(!['Encerrado','Arquivado'].includes(p.status))add('end-patient-care','Encerrar atendimento');
+ if(inactive)document.querySelectorAll('#patient-workspace [data-action="schedule-selected-patient"]').forEach(b=>{b.hidden=true;b.disabled=true});
 }
-
-function tabButton(id,label,current){
-  return `<button type="button" class="tab ${id===current?'active':''}" data-action="patient-tab" data-tab="${id}">${esc(label)}</button>`;
+function navigation(){
+ const workspace=document.getElementById('patient-workspace');
+ if(!workspace)return;
+ let nav=workspace.querySelector(':scope > .rm-unified-patient-nav-v320');
+ if(!nav){nav=document.createElement('nav');nav.className='rm-unified-patient-nav-v320';nav.setAttribute('aria-label','Áreas do paciente');const target=workspace.querySelector(':scope > .tabs')||workspace.querySelector('#patient-tab-content');target?.before(nav)}
+ const current=runtime.patientTab||'summary',group=groupFor(current);
+ const primary=GROUPS.map(([id,label])=>button(id,label,group[0])).join('');
+ const sub=group[2].length>1?`<div class="rm-patient-secondary-nav" aria-label="Seções de ${esc(group[1])}">${group[2].map(([id,label])=>button(id,label,current,'tab rm-subtab')).join('')}</div>`:'';
+ const markup=`<div class="rm-patient-primary-nav">${primary}</div>${sub}`;
+ if(nav.innerHTML!==markup&&nav.__rmMarkup!==markup){nav.innerHTML=markup;nav.__rmMarkup=markup}
 }
-
-function unifyNavigation(){
-  if(runtime.route!=='patients'||!selectedPatient())return;
-  const workspace=document.getElementById('patient-workspace');
-  if(!workspace)return;
-  let nav=workspace.querySelector('.rm-unified-patient-nav-v320');
-  if(!nav){
-    nav=document.createElement('nav');
-    nav.className='rm-unified-patient-nav-v320';
-    nav.setAttribute('aria-label','Áreas do paciente');
-    const target=workspace.querySelector(':scope > .tabs')||workspace.firstElementChild;
-    target?.insertAdjacentElement('beforebegin',nav);
-  }
-  if(!nav)return;
-  const current=runtime.patientTab||'summary';
-  const currentMore=MORE_NAV.find(([id])=>id===current);
-  const moreLabel=currentMore?`Mais · ${currentMore[1]}`:'Mais';
-  const markup=`<div class="rm-patient-primary-nav">${PRIMARY_NAV.map(([id,label])=>tabButton(id,label,current)).join('')}</div><details class="rm-patient-more ${currentMore?'active':''}"><summary class="tab" aria-label="Outras áreas do paciente">${esc(moreLabel)}</summary><div class="rm-patient-more-menu">${MORE_NAV.map(([id,label])=>tabButton(id,label,current)).join('')}</div></details>`;
-  if(nav.__rmPatientNavMarkup!==markup){nav.innerHTML=markup;nav.__rmPatientNavMarkup=markup;}
-}
-
 function addStyles(){
-  if(document.getElementById('rm-patient-workspace-v320-style'))return;
-  const s=document.createElement('style');
-  s.id='rm-patient-workspace-v320-style';
-  s.textContent=`body.rm-patient-focused #patient-workspace>.tabs,body.rm-patient-focused #rm-v3-context-nav{display:none!important}.rm-unified-patient-nav-v320{display:flex;align-items:flex-start;gap:8px;padding:4px 0 12px;position:relative}.rm-patient-primary-nav{display:flex;gap:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin;min-width:0}.rm-unified-patient-nav-v320 .tab{white-space:nowrap;flex:0 0 auto}.rm-patient-more{position:relative;flex:0 0 auto}.rm-patient-more>summary{list-style:none;cursor:pointer}.rm-patient-more>summary::-webkit-details-marker{display:none}.rm-patient-more.active>summary{font-weight:700}.rm-patient-more-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(340px,calc(100vw - 32px));padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px;border:1px solid var(--border,#d8dee6);border-radius:12px;background:var(--surface,#fff);box-shadow:0 12px 32px rgba(0,0,0,.14)}.rm-patient-more-menu .tab{width:100%;text-align:left}.patient-context button[hidden]{display:none!important}@media(max-width:700px){.patient-context{padding:12px!important}.patient-context .flex{gap:6px!important}.patient-context .flex .btn{flex:1 1 44%;min-width:0}.rm-unified-patient-nav-v320{margin-inline:-4px;padding-inline:4px}.rm-patient-primary-nav{gap:6px}.rm-unified-patient-nav-v320 .tab{min-height:44px}.rm-patient-more-menu{position:fixed;left:16px;right:16px;top:auto;width:auto;max-height:55vh;overflow:auto;grid-template-columns:1fr;z-index:80}}`;
-  document.head.appendChild(s);
+ if(document.getElementById('rm-patient-workspace-v320-style'))return;
+ const s=document.createElement('style');s.id='rm-patient-workspace-v320-style';s.textContent=`
+ body.rm-patient-focused #patient-grid,body.rm-patient-focused #patient-lists,body.rm-patient-focused #inactive-patients,body.rm-patient-focused #main-content>.toolbar,body.rm-patient-focused #main-content>.page-head{display:none!important}
+ #patient-workspace>.tabs,#patient-workspace #rm-v3-context-nav,#patient-workspace .patient-nav-groups-v240,#patient-workspace [data-v3-action-menu]{display:none!important}
+ #patient-workspace .rm-unified-patient-nav-v320{display:flex!important;flex-direction:column;gap:8px;overflow:visible!important;position:static;max-height:none!important;padding:6px 0 12px}
+ .rm-patient-primary-nav,.rm-patient-secondary-nav{display:flex;gap:8px;flex-wrap:wrap;overflow:visible!important;min-width:0}
+ .rm-patient-primary-nav .tab,.rm-patient-secondary-nav .tab{white-space:normal;flex:0 0 auto;min-height:40px}
+ .rm-patient-secondary-nav{border-top:1px solid var(--border,#d8dee6);padding-top:8px}
+ .rm-patient-secondary-nav .tab{font-size:.88rem;min-height:36px}
+ .patient-context button[hidden],#patient-workspace button[hidden]{display:none!important}
+ #rm-reactivation-selected-v380{display:none!important}
+ .rm-clinical-summary-text{white-space:pre-wrap;overflow-wrap:anywhere}
+ .rm-optional-library>summary,.rm-patient-optional>summary{cursor:pointer;font-weight:700;padding:8px 0}
+ @media(max-width:700px){.patient-context{padding:12px!important}.patient-context .flex{gap:6px!important;flex-wrap:wrap}.patient-context .flex .btn{flex:1 1 44%;min-width:0}.rm-patient-primary-nav .tab,.rm-patient-secondary-nav .tab{flex:1 1 auto;min-height:44px;text-align:center}}
+ `;document.head.appendChild(s);
 }
-
-function apply(){addStyles();simplifyHeader();unifyNavigation()}
-function queue(){clearTimeout(timer);timer=setTimeout(apply,30)}
-document.addEventListener('rm:rendered',queue);
-document.addEventListener('rm:data-ready',queue);
+function apply(){addStyles();if(runtime.route!=='patients'||!selectedPatient())return;document.body.classList.add('rm-patient-focused');simplifyHeader();navigation()}
+function queue(){clearTimeout(timer);timer=setTimeout(apply,25)}
+document.addEventListener('rm:rendered',queue);document.addEventListener('rm:data-ready',queue);
+document.addEventListener('click',e=>{const b=e.target.closest?.('[data-rm-session-record]');if(!b)return;e.preventDefault();e.stopImmediatePropagation();const p=selectedPatient(),a=data.appointments.find(a=>a.id===b.dataset.rmSessionRecord&&a.patientId===p?.id);if(!a)return;runtime.patientTab='records';window.__rmRender?.();const select=document.getElementById('record-session'),key=a.clinicalSessionId||a.id;if(select&&[...select.options].some(o=>o.value===key)){select.value=key;void globalThis.__rmRecordPersistence?.hydrate({forceKey:key}).catch(err=>toast(err.message||'Falha ao abrir registro.','error'))}else toast('Sessão indisponível para registro.','info')},true);
 addStyles();
-
-globalThis.__rmPatientWorkspace={version:VERSION,apply,primary:PRIMARY_NAV.map(([id])=>id),more:MORE_NAV.map(([id])=>id)};
+globalThis.__rmPatientWorkspace={version:VERSION,apply,primary:GROUPS.map(g=>g[0]),more:[]};
