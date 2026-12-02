@@ -207,7 +207,7 @@ function decorateAll(){
   const app=document.getElementById('app');
   observer?.disconnect();
   try{
-    decoratePatientNavigation();
+    // Navigation is owned exclusively by patient-workspace-v320.
     relabelAssistedDocumentation();
     sanitizeTopStatuses();
     decorateSettingsHealth();
