@@ -132,6 +132,7 @@ async function reconcileCalendarDates({force=false}={}){
       // move performed from ChatGPT updates the same encrypted appointment.
       const stable=stableLinkedAppointment(event);
       if(stable){
+        if(stable.status==='Cancelada'||stable.attendanceStatus==='Desmarcou')continue;
         if(applyCalendarSlot(stable,event.id,parts)){
           changes.push(stable);
           rescheduled+=1;
@@ -148,6 +149,10 @@ async function reconcileCalendarDates({force=false}={}){
         continue;
       }
 
+      // A calendar slot alone does not prove attendance. Never import future or inactive scheduling as a completed encounter.
+      if(new Date(parts.date+'T'+parts.time+':00')>=new Date()||['Inativo','Encerrado','Arquivado'].includes(patient.status))continue;
+      const proof=normalized(event?.description||'').includes('sessao realizada');
+      if(!proof)continue;
       const timestamp=nowISO();
       const appointment={
         id:uid('appt'),
