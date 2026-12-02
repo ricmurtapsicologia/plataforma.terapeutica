@@ -40,6 +40,7 @@ function renderHeader(){
   const patient=selectedPatient();if(!patient)return;
   const host=document.querySelector('.patient-context .flex.gap-8.wrap,.patient-context .flex');if(!host)return;
   const slot=slotFor(host),appointment=todayAppointment(patient.id),phase=sessionPhase(appointment);
+  if(['Inativo','Encerrado','Arquivado'].includes(patient.status)&&phase!=='in_progress'){slot.remove();return;}
   const schedule=host.querySelector('[data-action="schedule-selected-patient"]');schedule?.classList.add('secondary');
 
   if(phase==='in_progress'){
