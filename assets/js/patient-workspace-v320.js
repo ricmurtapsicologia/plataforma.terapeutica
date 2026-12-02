@@ -2,7 +2,7 @@ import {runtime,selectedPatient,data} from './state.js';
 import {esc,toast} from './ui.js';
 const VERSION='3.9.5-single-workspace';
 const GROUPS=[
- ['summary','Visão geral',[['summary','Continuidade'],['consents','Cadastro e consentimentos']]],
+ ['summary','Visão geral',[['summary','Continuidade']]],
  ['timeline','Sessões',[['timeline','Histórico de sessões']]],
  ['atendimento','Atendimento',[['atendimento','Estação clínica']]],
  ['records','Prontuário',[['records','Evoluções'],['intake','Anamnese'],['notes','Notas técnicas']]],
