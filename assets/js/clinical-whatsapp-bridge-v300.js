@@ -49,7 +49,7 @@ async function ensureBridgeProperties(a,p,auth){
 function reminderText(a,p){return`Olá, ${firstName(p)}. Lembrete do seu atendimento em ${a.date.slice(8,10)}/${a.date.slice(5,7)}, às ${a.time}. Você confirma sua presença? Responda CONFIRMAR ou DESMARCAR.`}
 async function registerReminder(a,auth,{manual=false}={}){
   if(running.has(a.id))return false;
-  const p=patientById(a.patientId);if(!p?.phone)return false;
+  const p=patientById(a.patientId);if(!eligible(a))return false;
   running.add(a.id);
   try{
     await ensureNonce(a);
@@ -75,6 +75,7 @@ async function registerReminder(a,auth,{manual=false}={}){
 }
 
 async function applyRemoteConfirmation(a,event){
+  if(a.status==='Cancelada'||a.attendanceStatus==='Desmarcou'||a.status==='Realizada'||['Inativo','Encerrado','Arquivado'].includes(patientById(a.patientId)?.status))return false;
   const remote=String(event?.extendedProperties?.private?.rmWhatsAppConfirmation||'').toUpperCase();
   if(!['CONFIRMED','CANCELLED'].includes(remote))return false;
   if(remote==='CONFIRMED'){
@@ -129,7 +130,7 @@ document.addEventListener('click',e=>{const el=e.target.closest?.('[data-action]
 document.addEventListener('rm:data-ready',()=>{schedule(true,1800);startPolling()});
 document.addEventListener('rm:google-workspace-authorized',()=>schedule(true,1800));
 document.addEventListener('rm:rendered',()=>paintStatus());
-document.addEventListener('rm:local-data-changed',e=>{if(e.detail?.storeName==='appointments')schedule(false,2200)});
+document.addEventListener('rm:local-data-changed',e=>{if(['appointments','patients'].includes(e.detail?.storeName))schedule(false,2200)});
 window.addEventListener('online',()=>schedule(true,800));
 window.addEventListener('focus',()=>schedule(true,700));
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')schedule(true,700)});
