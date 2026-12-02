@@ -106,7 +106,7 @@ async function purgeSelected(){
       ensurePurgeReady();
       const p=await getDecryptedById('patients',id,runtime.key),memory=patientById(id);
       if(!p||!memory||!deletionCandidate(p)||p.name!==memory.name||linked.has(id)){blocked++;continue}
-      await deleteRecord('patients',id);
+      await deleteRecord('patients',id,{permanent:true});
       if(await getDecryptedById('patients',id,runtime.key))throw new Error('Exclusão não confirmada pelo cofre.');
       data.patients=data.patients.filter(row=>row?.id!==id);
       if(runtime.selectedPatientId===id)runtime.selectedPatientId=null;
@@ -121,7 +121,7 @@ async function purgeSelected(){
     if(button?.isConnected)button.disabled=false;
   }
 }
-function decorate(){decorateCards();decorateSelected();decorateActionMenu();decoratePurge();}
+function decorate(){decorateCards();decoratePurge();}
 
 function promptReactivation(id){
   const p=patientById(id);
@@ -144,7 +144,7 @@ async function reactivate(id){
   const button=document.querySelector(`[data-action="${CONFIRM}"]`);
   if(button){button.disabled=true;button.textContent='Verificando gravação…';}
   try{
-    const next={...p,status:'Ativo',reactivatedAt:nowISO(),updatedAt:nowISO()};
+    const next={...p,status:'Ativo',inactiveAt:'',careEndedAt:'',careEndedRecordedAt:'',cancelOnInactivation:false,reactivatedAt:nowISO(),updatedAt:nowISO()};
     await bulkPutEncryptedAtomic([{storeName:'patients',values:[next]}],runtime.key,{verify:true});
     const index=data.patients.findIndex(item=>item?.id===id);
     if(index<0)throw new Error('Cadastro não encontrado na memória após gravação.');
