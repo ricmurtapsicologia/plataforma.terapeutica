@@ -106,8 +106,25 @@ function validateWrite(storeName,value){
   if(!STORE_NAMES.includes(storeName))throw new Error('Área de dados inválida.');
   if(!value?.id)throw new Error('Registro sem identificador.');
 }
+// Exact fingerprints of five explicitly confirmed synthetic QA fixtures, not real patient identities.
+const RETIRED_TEST_FIXTURES=new Set([
+  '3edfa3d425ce39416823ea130ec3954a91243bda3d9733efcfd60ae70cfb450e',
+  '6d49856ee9e1724fb2be4cf0349e40478abacb6b7b9ef2a39aaf03134c9473c8',
+  '22513687b9a0551d42971d8c7234e29d115f68059b6cd602c434e092eb9a8557',
+  '5ef59dd8752866348833db1f0d7633f07ec8af7d6466134bb88b3f4320d94dc6',
+  '22dd26cc067c4cef5ffa1c0caa5ca80e4ff486b834ae31665206eb3ab9c0bfff'
+]);
+export async function isRetiredSyntheticPatient(patient){
+  if(!patient||patient.status==='Profissional'||String(patient.cpf||'').replace(/\D/g,'')||String(patient.email||'').trim()||String(patient.phone||'').replace(/\D/g,''))return false;
+  const name=String(patient.name||patient.preferredName||'').trim().toLowerCase();
+  if(!/^[a-z]{5,12}$/.test(name))return false;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(name));
+  const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+  return RETIRED_TEST_FIXTURES.has(hex);
+}
 async function prepareEncryptedRow(storeName,value,key){
   validateWrite(storeName,value);
+  if(storeName==='patients'&&await isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
   const aad=`${storeName}:${value.id}`;
   const encrypted=await encryptJson(key,value,aad);
   return{storeName,id:value.id,value,row:{id:value.id,patientId:value.patientId||'',updatedAt:value.updatedAt||new Date().toISOString(),encrypted}};
