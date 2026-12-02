@@ -22,7 +22,7 @@ function randomNonce(){const bytes=new Uint8Array(24);crypto.getRandomValues(byt
 function localStart(a){return new Date(`${a.date}T${a.time||'00:00'}:00-03:00`)}
 function reminderAt(a){return new Date(localStart(a).getTime()-6*60*60*1000)}
 function future(a){const d=localStart(a);return !Number.isNaN(d.getTime())&&d.getTime()>Date.now()}
-function eligible(a){const p=patientById(a?.patientId);return Boolean(a?.id&&a?.date&&a?.time&&p?.phone&&future(a)&&!['Cancelada','Realizada','Confirmada'].includes(a.status)&&a.attendanceStatus!=='Desmarcou')}
+function eligible(a){const p=patientById(a?.patientId);return Boolean(a?.id&&a?.date&&a?.time&&p?.phone&&!['Inativo','Encerrado','Arquivado'].includes(p.status)&&future(a)&&!['Cancelada','Realizada','Confirmada'].includes(a.status)&&a.attendanceStatus!=='Desmarcou')}
 function signature(a,p){return`${a.date}|${a.time}|${a.duration||50}|${whatsappNumber(p?.phone)}`}
 
 async function sha256Hex(value){const bytes=new TextEncoder().encode(String(value||'')),hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')}
