@@ -20,6 +20,7 @@ export function patientCareEndDate(patient){
 
 export function appointmentValidForPatient(appointment,patient){
   if(!appointment||!patient)return true;
+  if(appointmentIsPerformed(appointment)||appointment.attendanceStatus==='Faltou')return true;
   if(!['Encerrado','Inativo','Arquivado'].includes(String(patient.status||'')))return true;
   const end=patientCareEndDate(patient);
   return !end||!appointment?.date||String(appointment.date)<end;
