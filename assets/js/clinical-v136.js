@@ -13,7 +13,7 @@ let draftTimer=null;
 let appointmentSaving=false;
 
 function rerender(route=runtime.route){runtime.route=route;if(typeof window.__rmNavigate==='function')window.__rmNavigate(route);else{if(location.hash!==`#${route}`)location.hash=route;window.__rmRender?.()}}
-async function saveEntity(store,item){assert(runtime.key,'Sessão encerrada. Entre novamente.');item.updatedAt=nowISO();const list=data[store]||(data[store]=[]),i=list.findIndex(x=>x?.id===item.id);if(i>=0)list[i]=item;else list.push(item);await putEncrypted(store,item,runtime.key);return item}
+async function saveEntity(store,item){assert(runtime.key,'Sessão encerrada. Entre novamente.');item.updatedAt=nowISO();await putEncrypted(store,item,runtime.key);const list=data[store]||(data[store]=[]),i=list.findIndex(x=>x?.id===item.id);if(i>=0)list[i]=item;else list.push(item);return item}
 async function removeEntity(store,id){data[store]=arr(data[store]).filter(x=>x?.id!==id);await deleteRecord(store,id)}
 function firstName(p){return sanitizeText((p?.preferredName||p?.name||'').split(/\s+/)[0]||'')}
 function escAttr(v=''){return String(v??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}
