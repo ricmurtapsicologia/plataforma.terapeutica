@@ -17,9 +17,9 @@ function simplifyHeader(){
  const p=selectedPatient(),host=document.querySelector('#patient-workspace .patient-context .flex.gap-8.wrap');
  if(!p||!host)return;
  const inactive=['Inativo','Encerrado','Arquivado'].includes(p.status);
- for(const b of host.querySelectorAll('button')){
+ for(const b of host.querySelectorAll(':scope > button')){
   const a=b.dataset.action||'';
-  b.hidden=!['schedule-selected-patient','choose-patient','edit-patient','inactivate-patient','end-patient-care','rm-reactivate-patient-v380'].includes(a)||(a==='schedule-selected-patient'&&inactive)||(a==='inactivate-patient'&&inactive)||(a==='end-patient-care'&&['Encerrado','Arquivado'].includes(p.status));
+  b.hidden=!['schedule-selected-patient','choose-patient','edit-patient','inactivate-patient','end-patient-care','rm-reactivate-patient-v380','clinical-session-start-v370','clinical-session-open-meet-v370','clinical-session-end-v370','clinical-session-start-flex-v372'].includes(a)||(a==='schedule-selected-patient'&&inactive)||(a==='inactivate-patient'&&inactive)||(a==='end-patient-care'&&['Encerrado','Arquivado'].includes(p.status));
  }
  const add=(action,label,kind='secondary')=>{if(host.querySelector('[data-action="'+action+'"]'))return;const b=document.createElement('button');b.type='button';b.className='btn '+kind;b.dataset.action=action;b.dataset.id=p.id;b.textContent=label;host.append(b)};
  add('edit-patient','Editar cadastro');
