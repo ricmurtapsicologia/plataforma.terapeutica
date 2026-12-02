@@ -121,7 +121,7 @@ async function purgeSelected(){
     if(button?.isConnected)button.disabled=false;
   }
 }
-function decorate(){decorateCards();decoratePurge();}
+function decorate(){decorateCards();}
 
 function promptReactivation(id){
   const p=patientById(id);
