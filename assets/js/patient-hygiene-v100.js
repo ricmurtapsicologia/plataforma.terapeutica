@@ -3,7 +3,7 @@ import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.j
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity,parseCsv} from './clinical-intake-core-v310.mjs';
 
-const VERSION='1.1.3';
+const VERSION='1.1.4';
 const MANIFEST_NAME='RM_PATIENT_DATA_REPAIR_V2';
 const APPLIED_KEY='rm.patient.data.repair.v2.applied';
 const LINK_STORES=['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications'];
@@ -115,7 +115,7 @@ function safeExactTarget(patient){
 }
 async function eraseVerified(store,row){
   if(runtime.locked||!runtime.key||runtime.integrityBlocked||globalThis.__rmSyncApplying)throw new Error('Cofre indisponível para exclusão verificada.');
-  await deleteRecord(store,row.id);
+  await deleteRecord(store,row.id,{permanent:true});
   if(await getDecryptedById(store,row.id,runtime.key))throw new Error('Exclusão não confirmada na leitura do cofre.');
   data[store]=arr(data[store]).filter(item=>item?.id!==row.id);
 }
@@ -335,6 +335,10 @@ document.addEventListener('rm:data-ready',()=>schedule(250));
 document.addEventListener('rm:google-workspace-authorized',()=>schedule(150));
 document.addEventListener('rm:data-patched',event=>{
   const stores=event.detail?.stores;
-  if(!Array.isArray(stores)||!stores.length||stores.includes('patients'))schedule(350);
+  if(!Array.isArray(stores)||!stores.length||stores.some(store=>store==='patients'||store==='appointments'||store==='records'||LINK_STORES.includes(store)))schedule(350);
 });
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule(350)});
+window.addEventListener('online',()=>schedule(350));
+setInterval(()=>{if(!document.hidden&&navigator.onLine&&!runtime.locked&&runtime.dataReady)schedule(350)},60000);
+if(runtime.dataReady&&!runtime.locked)schedule(350);
 globalThis.__rmPatientHygiene={version:VERSION,run,status:()=>globalThis.__rmPatientHygieneStatus||null};
