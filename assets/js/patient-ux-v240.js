@@ -192,7 +192,7 @@ async function dismissManual(fileId){const catalog=await loadCatalog();await pur
 
 function ensureStyles(){
   if(document.getElementById('rm-patient-ux-v240-style'))return;
-  const s=document.createElement('style');s.id='rm-patient-ux-v240-style';s.textContent=`body.rm-patient-focused #patient-grid,body.rm-patient-focused #main-content>.toolbar{display:none!important}body.rm-patient-focused #patient-workspace{margin-top:0!important}body.rm-patient-focused #patient-workspace>.tabs{display:none!important}body.rm-patient-focused .patient-nav-groups-v240,body.rm-patient-focused #rm-v3-context-nav{display:none!important}.rm-unified-patient-nav-v320{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;scrollbar-width:thin}.rm-unified-patient-nav-v320 .tab{white-space:nowrap;flex:0 0 auto}.patient-context [data-action="patient-tab"][data-tab="records"]{display:none!important}.rm-next-appointment-v240{display:flex;justify-content:space-between;gap:16px;align-items:center}@media(max-width:700px){.rm-next-appointment-v240{align-items:flex-start;flex-direction:column}.patient-context .flex{width:100%}.patient-context .flex .btn{flex:1 1 auto}.rm-unified-patient-nav-v320{padding-bottom:10px}}`;document.head.appendChild(s)
+  const s=document.createElement('style');s.id='rm-patient-ux-v240-style';s.textContent=`body.rm-patient-focused #patient-grid,body.rm-patient-focused #main-content>.toolbar{display:none!important}body.rm-patient-focused #patient-workspace{margin-top:0!important}body.rm-patient-focused #patient-workspace>.tabs{display:none!important}body.rm-patient-focused .patient-nav-groups-v240,body.rm-patient-focused #rm-v3-context-nav{display:none!important}.rm-unified-patient-nav-v320{display:flex;gap:8px;overflow:visible;padding:4px 0 12px;scrollbar-width:thin}.rm-unified-patient-nav-v320 .tab{white-space:nowrap;flex:0 0 auto}.patient-context [data-action="patient-tab"][data-tab="records"]{display:none!important}.rm-next-appointment-v240{display:flex;justify-content:space-between;gap:16px;align-items:center}@media(max-width:700px){.rm-next-appointment-v240{align-items:flex-start;flex-direction:column}.patient-context .flex{width:100%}.patient-context .flex .btn{flex:1 1 auto}.rm-unified-patient-nav-v320{padding-bottom:10px}}`;document.head.appendChild(s)
 }
 function ensurePatientActions(){
   if(runtime.route!=='patients')return;const p=selectedPatient();if(!p)return;const actions=document.querySelector('.patient-context .flex');if(!actions)return;
@@ -215,7 +215,7 @@ function simplifySessionFlow(){
   const p=selectedPatient();const priority=content.querySelector('#session-professional-agenda');if(p&&priority&&!priority.value.trim()){priority.value=arr(data.goals).filter(g=>g?.patientId===p.id&&g.status!=='Alcançado').slice(0,4).map(g=>g.title).filter(Boolean).join('\n')}
   const conclusion=[...content.querySelectorAll('h3')].find(h=>/Conclusão do fluxo/i.test(h.textContent||''));if(conclusion)conclusion.textContent='Continuidade';content.querySelectorAll('[data-action="patient-tab"][data-tab="finance"]').forEach(b=>b.remove())
 }
-function decorate(){clearTimeout(decorateTimer);ensureStyles();applyFocusClass();ensurePatientActions();ensureUnifiedNav();ensureNextAppointment();simplifySessionFlow()}
+function decorate(){clearTimeout(decorateTimer);ensureStyles();applyFocusClass();ensureNextAppointment();simplifySessionFlow()}
 function scheduleDecorate(delay=0){clearTimeout(decorateTimer);decorateTimer=setTimeout(decorate,delay)}
 
 document.addEventListener('click',event=>{
