@@ -5,7 +5,7 @@ import {openWhatsApp,openEmail} from './communications.js';
 import {$,esc,toast,modal,closeModal,pageHead,empty,badge,fmtDateTime} from './ui.js';
 import {renderDashboard} from './modules/dashboard.js';
 import {renderAppointments} from './modules/appointments.js';
-import {renderPatients,renderPatientSummary,renderTimeline} from './modules/patients.js';
+import {renderPatients,renderPatientSummary,renderTimeline} from './modules/patients.js?rev=clinical-patient-switcher-v396';
 import {renderSessionFlow} from './modules/sessions.js';
 import {renderRecords,renderNotes} from './modules/records.js';
 import {renderFormulation} from './modules/formulation.js';
