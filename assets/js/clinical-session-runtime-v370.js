@@ -93,6 +93,7 @@ async function startSession(id,sourceElement){
   if(current.status==='Cancelada'||current.attendanceStatus==='Desmarcou')throw new Error('Sessão cancelada não pode ser iniciada.');
   if(sessionPhase(current)==='ended')throw new Error('Esta sessão já está encerrada.');
   if(sessionPhase(current)==='in_progress')return openMeet(id);
+  const owner=data.patients.find(p=>p.id===current.patientId);if(!owner||['Inativo','Encerrado','Arquivado','Profissional'].includes(owner.status))throw Error('Reative o paciente antes de iniciar outra sessão.');
   if(current.date!==todayISO())throw new Error('O botão Iniciar sessão é habilitado apenas para a sessão do dia.');
   if(busy.has(id))return;
   busy.add(id);sourceElement?.classList.add('rm-session-starting-v370');sourceElement&&(sourceElement.disabled=true);
@@ -129,6 +130,7 @@ async function startFlexibleSession(sourceElement){
   const patient=selectedPatient();if(!patient)throw new Error('Selecione um paciente antes de iniciar a sessão.');
   const list=patientAppointments(patient.id),running=list.find(a=>sessionPhase(a)==='in_progress');
   if(running)return openMeet(running.id);
+  if(['Inativo','Encerrado','Arquivado','Profissional'].includes(patient.status))throw Error('Reative o paciente antes de iniciar outra sessão.');
   const openToday=list.filter(a=>a?.date===todayISO()&&sessionPhase(a)==='scheduled');
   let appointment=openToday.length?selectPatientSession(openToday,patient.id,todayISO()):null,created=false;
   try{
