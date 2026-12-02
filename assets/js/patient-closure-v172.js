@@ -4,6 +4,7 @@ import {appointmentIsPerformed,appointmentIsCancelled} from './payment-status-v3
 import {linkedRecords} from './clinical-documentation-policy-v374.mjs';
 import {modal,closeModal,toast,fmtDate,esc} from './ui.js';
 import {assert} from './validation.js';
+import {addActivity} from './audit.js';
 
 const arr=v=>Array.isArray(v)?v.filter(Boolean):[];
 const q=s=>document.querySelector(s);
@@ -37,6 +38,7 @@ async function saveStatusAndAgenda(p,status,date,cancel){
   const batches=[{storeName:'patients',values:[updated]},...(rows.length?[{storeName:'appointments',values:rows}]:[])];
   await bulkPutEncryptedAtomic(batches,runtime.key,{verify:true});
   upsertMemory('patients',[updated]);upsertMemory('appointments',rows);
+  try{await addActivity(status==='Inativo'?'Paciente inativado':'Atendimento encerrado',{entity:'patients',patientId:p.id,entityId:p.id,details:'Histórico preservado; '+rows.length+' agendamento(s) futuro(s) cancelado(s).'})}catch(error){console.warn('Auditoria de status:',error?.message||error)}
   return rows.length;
 }
 function showInactivationModal(){
