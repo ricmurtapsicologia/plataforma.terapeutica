@@ -1,9 +1,9 @@
 import {data,runtime,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.js';
+import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById,isRetiredSyntheticPatient} from './database.js';
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity,parseCsv} from './clinical-intake-core-v310.mjs';
 
-const VERSION='1.1.4';
+const VERSION='1.1.5';
 const MANIFEST_NAME='RM_PATIENT_DATA_REPAIR_V2';
 const APPLIED_KEY='rm.patient.data.repair.v2.applied';
 const LINK_STORES=['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications'];
@@ -111,7 +111,7 @@ function exactPatientMatches(op){
   return arr(data.patients).filter(p=>p?.id&&p.status!=='Profissional'&&wanted.has(norm(p.name||p.preferredName)));
 }
 function safeExactTarget(patient){
-  return patient.status==='Inativo'&&!String(patient.code||'').trim()&&!digits(patient.cpf)&&!String(patient.email||'').trim()&&!digits(patient.phone);
+  return patient.status!=='Profissional'&&!String(patient.code||'').trim()&&!digits(patient.cpf)&&!String(patient.email||'').trim()&&!digits(patient.phone);
 }
 async function eraseVerified(store,row){
   if(runtime.locked||!runtime.key||runtime.integrityBlocked||globalThis.__rmSyncApplying)throw new Error('Cofre indisponível para exclusão verificada.');
@@ -120,7 +120,14 @@ async function eraseVerified(store,row){
   data[store]=arr(data[store]).filter(item=>item?.id!==row.id);
 }
 async function purgeExactPatients(op){
-  const targets=exactPatientMatches(op).filter(safeExactTarget);
+  return purgeConfirmedTargets(exactPatientMatches(op).filter(safeExactTarget));
+}
+async function purgeRetiredFixtures(){
+  const candidates=arr(data.patients).filter(p=>p?.id);
+  const checks=await Promise.all(candidates.map(isRetiredSyntheticPatient));
+  return purgeConfirmedTargets(candidates.filter((_,i)=>checks[i]));
+}
+async function purgeConfirmedTargets(targets){
   let removed=0;
   for(const patient of targets){
     for(const store of LINK_STORES){
@@ -291,10 +298,13 @@ async function run(){
   try{
     let changed=0,manifestApplied=false,manifestId='',remaining=0,blocked=0,exactRemoved=0,sessionChanged=0;
     const heuristicCandidates=arr(data.patients).filter(syntheticCandidate).length;
+    // Confirmed synthetic fixtures are physically removed even offline or without Workspace OAuth.
+    exactRemoved=await purgeRetiredFixtures();
+    if(exactRemoved){document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{kind:'patient-hygiene-retired-fixtures',count:exactRemoved,at:nowISO()}}));window.__rmRender?.()}
     const auth=await loadWorkspaceAuthorization([DRIVE_READONLY_SCOPE]);
-    if(!auth.ok)return publish({changed,heuristicCandidates,reason:'workspace-'+auth.reason});
+    if(!auth.ok)return publish({changed:exactRemoved,exactRemoved,heuristicCandidates,reason:'workspace-'+auth.reason});
     const loaded=await loadManifest(auth);
-    if(!loaded)return publish({changed,heuristicCandidates,reason:'manifest-not-found'});
+    if(!loaded)return publish({changed:exactRemoved,exactRemoved,heuristicCandidates,reason:'manifest-not-found'});
     manifestId=loaded.file.id;
     const marker=`${manifestId}:${loaded.file.modifiedTime||''}`;
     const operations=arr(loaded.manifest?.operations);
@@ -339,6 +349,7 @@ document.addEventListener('rm:data-patched',event=>{
 });
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule(350)});
 window.addEventListener('online',()=>schedule(350));
-setInterval(()=>{if(!document.hidden&&navigator.onLine&&!runtime.locked&&runtime.dataReady)schedule(350)},60000);
+setInterval(()=>{if(!document.hidden&&!runtime.locked&&runtime.dataReady)schedule(350)},60000);
+document.addEventListener('rm:local-data-changed',event=>{if(event.detail?.storeName==='patients')schedule(100)});
 if(runtime.dataReady&&!runtime.locked)schedule(350);
 globalThis.__rmPatientHygiene={version:VERSION,run,status:()=>globalThis.__rmPatientHygieneStatus||null};
