@@ -74,9 +74,9 @@ function decoratePatient() {
     host.prepend(card);
   } else if (runtime.patientTab==='summary') {
     const card=document.createElement('section');card.id='rm-clinical-value-v390';card.className='card mb-16';
-    card.innerHTML='<h3>Continuidade terapêutica</h3>'+signalsMarkup(p.id)+
+    card.innerHTML='<h3>Sinais de evolução e pendências clínicas</h3>'+signalsMarkup(p.id)+
       '<button type="button" class="btn secondary" data-action="patient-tab" data-tab="plans">Abrir plano e evolução</button>';
-    host.prepend(card);
+    host.append(card);
   }
 }
 function decorateSettings(){
