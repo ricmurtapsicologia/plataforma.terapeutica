@@ -215,6 +215,8 @@ function applySessionButton(button,appointment){
 function decoratePatientSummary(){
   if(runtime.locked||runtime.route!=='patients'||runtime.patientTab!=='summary')return;
   const patient=selectedPatient();if(!patient)return;
+  // Session start, timer and end have a single owner in the patient header. Keep preparation distinct.
+  if(document.querySelector('#patient-workspace .patient-context'))return;
   const appointment=selectPatientSession(data.appointments,patient.id,todayISO());
   const button=document.querySelector('#patient-tab-content [data-action="patient-tab"][data-tab="atendimento"],#patient-tab-content [data-action="clinical-session-start-v370"],#patient-tab-content [data-action="clinical-session-open-meet-v370"]');
   if(!button)return;
