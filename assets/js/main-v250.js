@@ -11,7 +11,7 @@ setTimeout(()=>{
 },12000);
 
 try{
-  await import('./bootstrap-v240.js?v=3.9.2&rev=clinical-permanent-purge-v393');
+  await import('./bootstrap-v240.js?v=3.9.2&rev=clinical-retired-fixtures-v394');
 }catch(err){
   console.error('Falha crítica no bootstrap',err);
   window.__rmPreBootErrors.push(`Bootstrap: ${err?.message||String(err)}`);
