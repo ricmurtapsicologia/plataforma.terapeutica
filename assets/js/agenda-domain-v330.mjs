@@ -43,5 +43,5 @@ export function appointmentSeriesDates(date,recurrence='Avulso',count=1){
   return Array.from({length:total},(_,i)=>{const d=new Date(initial);d.setUTCDate(d.getUTCDate()+i*step);return d.toISOString().slice(0,10)});
 }
 export function patientCanSchedule(patient){
-  return Boolean(patient?.id&&!['encerrado','inativo'].includes(String(patient?.status||'').trim().toLowerCase()));
+  return Boolean(patient?.id&&!['encerrado','inativo','arquivado','profissional'].includes(String(patient?.status||'').trim().toLowerCase()));
 }
