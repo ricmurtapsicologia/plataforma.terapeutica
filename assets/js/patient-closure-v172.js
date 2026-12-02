@@ -1,5 +1,7 @@
 import {data,runtime,selectedPatient,todayISO,nowISO} from './state.js';
-import {putEncrypted,deleteRecord} from './database.js';
+import {putEncrypted,bulkPutEncryptedAtomic} from './database.js';
+import {appointmentIsPerformed,appointmentIsCancelled,paymentsForAppointment} from './payment-status-v322.mjs';
+import {linkedRecords} from './clinical-documentation-policy-v374.mjs';
 import {modal,closeModal,toast,fmtDate} from './ui.js';
 import {assert} from './validation.js';
 
@@ -19,31 +21,57 @@ function closureDate(p){
   if(ISO_DATE.test(p?.careEndedAt||''))return p.careEndedAt;
   return datePart(p?.careEndedRecordedAt)||datePart(p?.updatedAt)||todayISO();
 }
-function appointmentsFromClosure(patientId,endDate){return arr(data.appointments).filter(a=>a?.patientId===patientId&&a?.date&&a.date>=endDate)}
+function futureScheduled(a,patientId,endDate,now=new Date()){
+  if(!a?.id||a.patientId!==patientId||!a.date||a.date<endDate||appointmentIsPerformed(a)||appointmentIsCancelled(a)||a.attendanceStatus||a.sessionStartedAt||a.sessionEndedAt||a.clinicalSessionState==='Em atendimento'||a.clinicalSessionState==='Encerrada'||a.source?.type==='google-meet-gemini'||a.gemini?.fileId)return false;
+  const start=new Date(a.date+'T'+(a.time||'00:00')+':00');
+  return start>now&&!linkedRecords(data.records,a).length;
+}
+function appointmentsFromClosure(patientId,endDate){return arr(data.appointments).filter(a=>futureScheduled(a,patientId,endDate))}
+function cancellationRows(patientId,endDate){return appointmentsFromClosure(patientId,endDate).map(a=>({...a,status:'Cancelada',attendanceStatus:'Desmarcou',attendanceUpdatedAt:nowISO(),updatedAt:nowISO(),cancellationReason:'Interrupção do acompanhamento',whatsappConfirmationStatus:'Desmarcada'}))}
+function upsertMemory(store,rows){for(const row of rows){const i=data[store].findIndex(x=>x.id===row.id);if(i>=0)data[store][i]=row}}
+async function saveStatusAndAgenda(p,status,date,cancel){
+  if(runtime.locked||!runtime.key||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying)throw Error('Aguarde a base clínica estar disponível.');
+  if(arr(data.appointments).some(a=>a.patientId===p.id&&a.clinicalSessionState==='Em atendimento'&&!a.sessionEndedAt))throw Error('Encerre a sessão em andamento antes de alterar o status.');
+  const at=nowISO(),updated={...p,status,updatedAt:at,...(status==='Inativo'?{inactiveAt:date,careEndedAt:'',careEndedRecordedAt:'',inactivationRecordedAt:at,cancelOnInactivation:cancel}:{careEndedAt:date,careEndedRecordedAt:at})};
+  const rows=cancel?cancellationRows(p.id,date):[];
+  const batches=[{storeName:'patients',values:[updated]},...(rows.length?[{storeName:'appointments',values:rows}]:[])];
+  await bulkPutEncryptedAtomic(batches,runtime.key,{verify:true});
+  upsertMemory('patients',[updated]);upsertMemory('appointments',rows);
+  return rows.length;
+}
+function showInactivationModal(){
+  const p=selectedPatient();assert(p&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
+  const count=appointmentsFromClosure(p.id,todayISO()).length;
+  modal('Inativar paciente',`<p>Retira o paciente do acompanhamento ativo. Prontuários, anamnese, plano, pagamentos e histórico serão preservados.</p><label class="flex gap-8 mt-12"><input type="checkbox" id="rm-inactivate-cancel" checked>Cancelar ${count} agendamento(s) futuro(s) ainda não realizado(s)</label><p class="small muted mt-12">A sincronização com a agenda depende da conexão Google. A reativação não recria sessões.</p>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="confirm-inactivate-patient" data-id="${p.id.replace(/[^a-zA-Z0-9_-]/g,'')}">Confirmar inativação</button>`);
+}
+async function inactivatePatient(id){
+  const p=selectedPatient();assert(p&&p.id===id&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
+  const count=await saveStatusAndAgenda(p,'Inativo',todayISO(),Boolean(q('#rm-inactivate-cancel')?.checked));
+  closeModal();runtime.patientTab='summary';window.__rmRender?.();toast('Paciente inativado. Histórico preservado. '+count+' agendamento(s) cancelado(s).','success');
+}
 
 function updateClosureCount(){
   const p=selectedPatient(),date=q('#patient-end-date')?.value||todayISO(),box=q('#patient-end-count');
   if(!p||!box)return;
   const count=appointmentsFromClosure(p.id,date).length;
-  box.textContent=count?`${count} sessão(ões) agendada(s) em ${fmtDate(date)} ou depois será(ão) removida(s) da agenda.`:`Não há sessões agendadas em ${fmtDate(date)} ou depois para remover.`;
+  box.textContent=count?`${count} sessão(ões) agendada(s) em ${fmtDate(date)} ou depois será(ão) cancelada(s), preservando o histórico.`:`Não há sessões agendadas em ${fmtDate(date)} ou depois para remover.`;
 }
 
 function showClosureModal(){
   const p=selectedPatient();
   assert(p,'Selecione um paciente.');
   if(isClosed(p)){toast('Este atendimento já está encerrado.','info');return}
-  modal('Encerrar atendimento',`<div class="notice warning">O paciente será movido para a listagem de encerrados. Cadastro, prontuário, histórico clínico, documentos e demais dados serão preservados. Todas as sessões agendadas na data do encerramento e em datas posteriores serão removidas automaticamente da agenda.</div><div class="field mt-16"><label>Data de encerramento</label><input id="patient-end-date" class="input" type="date" value="${todayISO()}"></div><div id="patient-end-count" class="small muted mt-12"></div>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="confirm-end-patient-care">Encerrar atendimento</button>`);
+  modal('Encerrar atendimento',`<div class="notice warning">O paciente será movido para a listagem de encerrados. Cadastro, prontuário, histórico clínico, documentos e demais dados serão preservados. Somente sessões futuras ainda não realizadas e sem evidência clínica serão canceladas, preservando o histórico.</div><div class="field mt-16"><label>Data de encerramento</label><input id="patient-end-date" class="input" type="date" value="${todayISO()}"></div><div id="patient-end-count" class="small muted mt-12"></div>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="confirm-end-patient-care">Encerrar atendimento</button>`);
   updateClosureCount();
 }
 
 async function removeAppointmentsFromClosure(patientId,endDate){
   if(!patientId||!ISO_DATE.test(endDate||''))return 0;
-  const appointments=[...appointmentsFromClosure(patientId,endDate)];
-  for(const appointment of appointments){
-    data.appointments=arr(data.appointments).filter(x=>x?.id!==appointment.id);
-    await deleteRecord('appointments',appointment.id);
-  }
-  return appointments.length;
+  const rows=cancellationRows(patientId,endDate);
+  if(!rows.length)return 0;
+  await bulkPutEncryptedAtomic([{storeName:'appointments',values:rows}],runtime.key,{verify:true});
+  upsertMemory('appointments',rows);
+  return rows.length;
 }
 
 async function normalizeClosedPatient(p){
@@ -53,8 +81,8 @@ async function normalizeClosedPatient(p){
   if(p.careEndedAt===endDate)return endDate;
   const updated={...p,careEndedAt:endDate,careEndedRecordedAt:p.careEndedRecordedAt||p.updatedAt||nowISO(),updatedAt:nowISO()};
   const i=Array.isArray(data.patients)?data.patients.findIndex(x=>x?.id===p.id):-1;
-  if(i>=0)data.patients[i]=updated;
   await putEncrypted('patients',updated,runtime.key);
+  if(i>=0)data.patients[i]=updated;
   return endDate;
 }
 
@@ -64,6 +92,7 @@ async function enforceClosedPatientScheduleInvariant(){
   let removed=0;
   try{
     for(const original of [...arr(data.patients)]){
+      if(original?.status==='Inativo'&&original.cancelOnInactivation===true&&ISO_DATE.test(original.inactiveAt||'')){removed+=await removeAppointmentsFromClosure(original.id,original.inactiveAt);continue;}
       if(!isClosed(original))continue;
       const endDate=await normalizeClosedPatient(original);
       if(!endDate)continue;
@@ -86,15 +115,11 @@ async function endPatientCare(){
   if(isClosed(p)){closeModal();queueInvariant(0);return}
   const endDate=q('#patient-end-date')?.value||todayISO();
   assert(ISO_DATE.test(endDate),'Informe uma data de encerramento válida.');
-  const updated={...p,status:'Encerrado',careEndedAt:endDate,careEndedRecordedAt:nowISO(),updatedAt:nowISO()};
-  const i=Array.isArray(data.patients)?data.patients.findIndex(x=>x?.id===p.id):-1;
-  if(i>=0)data.patients[i]=updated;
-  await putEncrypted('patients',updated,runtime.key);
-  const removed=await removeAppointmentsFromClosure(p.id,endDate);
+  const removed=await saveStatusAndAgenda(p,'Encerrado',endDate,true);
   closeModal();
   runtime.patientTab='summary';
   window.__rmRender?.();
-  toast(removed?`Atendimento encerrado. ${removed} sessão(ões) a partir de ${fmtDate(endDate)} removida(s) da agenda.`:'Atendimento encerrado. Não havia sessões futuras para remover.','success');
+  toast(removed?`Atendimento encerrado. ${removed} sessão(ões) a partir de ${fmtDate(endDate)} cancelada(s), com histórico preservado.`:'Atendimento encerrado. Não havia agendamentos futuros elegíveis para cancelar.','success');
 }
 
 function closedMeta(p){const d=closureDate(p);return d?`Encerrado em ${fmtDate(d)}`:'Atendimento encerrado'}
@@ -195,9 +220,9 @@ function restrictClosedPatientsInAppointmentModal(){
   [...select.options].forEach(option=>{
     if(!option.value)return;
     const p=patientByIdLocal(option.value);
-    if(isClosed(p)&&!(appointmentId&&option.value===current))option.remove();
+    if(['Encerrado','Inativo','Arquivado'].includes(p?.status)&&!(appointmentId&&option.value===current))option.remove();
   });
-  if(!appointmentId&&isClosed(patientByIdLocal(select.value)))select.value='';
+  if(!appointmentId&&['Encerrado','Inativo','Arquivado'].includes(patientByIdLocal(select.value)?.status))select.value='';
 }
 
 function enhanceTransientModals(){protectPatientStatusModal();restrictClosedPatientsInAppointmentModal()}
@@ -220,6 +245,10 @@ document.addEventListener('click',async e=>{
   if(['new-patient','edit-patient','new-appointment','edit-appointment'].includes(el.dataset.action)){
     setTimeout(enhanceTransientModals,0);
     setTimeout(enhanceTransientModals,120);
+  }
+  if(el.dataset.action==='inactivate-patient'||el.dataset.action==='confirm-inactivate-patient'){
+    e.preventDefault();e.stopImmediatePropagation();
+    try{if(el.dataset.action==='inactivate-patient')showInactivationModal();else{el.disabled=true;try{await inactivatePatient(el.dataset.id)}finally{if(el.isConnected)el.disabled=false}}}catch(err){toast(err.message||'Não foi possível inativar.','error')}return;
   }
   if(el.dataset.action==='end-patient-care'){
     e.preventDefault();e.stopImmediatePropagation();
