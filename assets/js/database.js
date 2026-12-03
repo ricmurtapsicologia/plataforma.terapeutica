@@ -276,7 +276,7 @@ export async function getDecryptedById(storeName,id,key){
   if(!row)return null;
   return decryptJson(key,row.encrypted,`${storeName}:${id}`);
 }
-export async function bulkPutEncryptedAtomic(batches,key,{verify=false}={}){
+export async function bulkPutEncryptedAtomic(batches,key,{verify=false,recoveryOnly=false}={}){
   const source=Array.isArray(batches)?batches:[];
   const normalized=[];
   const stores=new Set();
@@ -287,6 +287,7 @@ export async function bulkPutEncryptedAtomic(batches,key,{verify=false}={}){
     normalized.push(...items);stores.add(storeName);
   }
   if(!normalized.length)return{counts:{},verified:true};
+  if(recoveryOnly){for(const item of normalized.filter(x=>x.storeName==='records'&&x.previousRecord)){const before=await decryptJson(key,item.previousRecord.encrypted,'records:'+item.id);if(isValidatedRecord(before)||(!isPlaceholderRecord(before)&&String(before.text||'').trim()))throw Error('Recuperação suspensa: já existe conteúdo clínico no registro.')}}
   const db=await openDatabase(),names=['meta',...stores],tx=db.transaction(names,'readwrite'),done=txDone(tx);
   await assertNoPermanentWrites(tx,normalized,done);
   await assertRecordWriteVersions(tx,normalized,done);
