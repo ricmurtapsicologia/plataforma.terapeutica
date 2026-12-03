@@ -97,8 +97,8 @@ async function recordTombstone(storeName,id){
   await done;
 }
 async function assertNoPermanentWrites(tx,entries,done){
-  const blocked=new Set((await readTombstonesIn(tx)).filter(permanentTomb).map(t=>tombKey(t.storeName,t.id)));
-  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id))||(RETIRED_LINK_STORES.has(e.storeName)&&e.value?.patientId&&blocked.has(tombKey('patients',e.value.patientId))))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador sintético excluído definitivamente.')}
+  const existing=await readTombstonesIn(tx),blocked=new Set(existing.filter(permanentTomb).map(t=>tombKey(t.storeName,t.id))),retiredPatients=new Set(existing.filter(t=>t.storeName==='patients'&&t.permanent&&t.retiredFixture).map(t=>t.id));
+  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id))||(RETIRED_LINK_STORES.has(e.storeName)&&e.value?.patientId&&retiredPatients.has(e.value.patientId)))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador sintético excluído definitivamente.')}
 }
 
 function validateWrite(storeName,value){
@@ -117,7 +117,7 @@ const RETIRED_LINK_STORES=new Set(['appointments','records','notes','formulation
 // Scan decrypted patient identities before accepting a snapshot; persist tombstones for every exact match.
 export async function sanitizeRetiredPatientSnapshot(snapshot,key){
  if(!key||!snapshot?.stores||!snapshot.meta)return{snapshot,removed:0,patientIds:[]};
- const ids=new Set((snapshot.meta.syncTombstones||[]).filter(t=>t.storeName==='patients'&&t.permanent===true).map(t=>t.id));
+ const ids=new Set((snapshot.meta.syncTombstones||[]).filter(t=>t.storeName==='patients'&&t.permanent===true&&t.retiredFixture===true).map(t=>t.id));
  let matched=0;const matchedIds=new Set();
  for(const row of snapshot.stores.patients||[]){
    if(ids.has(row.id))continue;
@@ -137,7 +137,7 @@ export async function sanitizeRetiredPatientSnapshot(snapshot,key){
       return !hit;
    });
  }
- for(const id of matchedIds)tombs=withDeletedTombstone(tombs,'patients',id,true);
+ for(const id of matchedIds){tombs=withDeletedTombstone(tombs,'patients',id,true).map(t=>t.storeName==='patients'&&t.id===id?{...t,retiredFixture:true}:t)}
  next.meta.syncTombstones=retainTombstones(tombs);
  return{snapshot:next,removed,patientIds:[...ids]};
 }
@@ -161,6 +161,7 @@ export async function purgeRetiredPatientsBeforeRead(key){
  for(const {name,row} of expected.values()){
    tx.objectStore(name).delete(row.id);tombs=withDeletedTombstone(tombs,name,row.id,true);
  }
+ const fixtureIds=new Set(clean.patientIds);tombs=tombs.map(t=>t.storeName==='patients'&&fixtureIds.has(t.id)?{...t,retiredFixture:true}:t);
  writeTombstonesIn(tx,tombs);await done;
  for(const name of new Set([...expected.values()].map(x=>x.name)))notifyChange(name,'','permanent-test-purge');
  return expected.size;
