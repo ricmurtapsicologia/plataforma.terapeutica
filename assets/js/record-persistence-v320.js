@@ -13,11 +13,19 @@ function recordBySession(patientId,key){
  if(!key)return null;const a=sessionByKey(key,patientId);if(!a)return null;
  const rows=arr(data.records).filter(r=>r.patientId===patientId),source=a.gemini?.fileId||a.source?.fileId;
  const order=(x,y)=>Number(isValidatedRecord(y))-Number(isValidatedRecord(x))||String(y.updatedAt||y.createdAt||'').localeCompare(String(x.updatedAt||x.createdAt||''));
- const exact=rows.filter(r=>r.clinicalSessionId===key||r.appointmentId===a.id||Boolean(source&&r.source?.fileId===source)).sort(order);
+ const exact=rows.filter(r=>r.clinicalSessionId===key||r.appointmentId===a.id||Boolean(source&&r.source?.fileId===source&&r.date===a.date)).sort(order);
+ if(isValidatedRecord(exact[0]))return exact[0];
+ const active=arr(data.appointments).filter(s=>s.patientId===patientId&&s.status!=='Cancelada'&&s.attendanceStatus!=='Desmarcou');
+ const sameDay=active.filter(s=>s.date===a.date);
+ if(sameDay.length!==1||sameDay[0].id!==a.id)return exact[0]||null;
+ const orphan=rows.filter(r=>!exact.includes(r)&&r.date===a.date&&(!r.time||!a.time||r.time===a.time)&&(!r.source?.fileId||!source||r.source.fileId===source)&&!active.some(s=>(r.appointmentId&&r.appointmentId===s.id)||(r.clinicalSessionId&&r.clinicalSessionId===(s.clinicalSessionId||s.id))));
+ const approved=orphan.filter(isValidatedRecord);
+ // A unique protected record outranks an exact draft even if the calendar regenerated its IDs.
+ // Never relink or mutate the record; ambiguous candidates remain untouched.
+ if(approved.length===1)return approved[0];
+ if(approved.length>1)return exact[0]||null;
  if(exact.length)return exact[0];
- const sessions=arr(data.appointments).filter(s=>s.patientId===patientId&&s.date===a.date&&s.status!=='Cancelada'&&s.attendanceStatus!=='Desmarcou');
- const unlinked=rows.filter(r=>r.date===a.date&&!r.appointmentId&&!r.clinicalSessionId&&(!r.time||!a.time||r.time===a.time)&&(!r.source?.fileId||!source||r.source.fileId===source));
- return sessions.length===1&&unlinked.length===1?unlinked[0]:null;
+ return orphan.length===1&&!orphan[0].appointmentId&&!orphan[0].clinicalSessionId?orphan[0]:null;
 }
 function draftId(patientId,key,date=''){return `draft_record_${safeId(patientId)}_${safeId(key||date||'avulso')}`}
 function legacyDraft(patientId){return arr(data.settings).find(x=>x?.id===`draft_record_${patientId}`)||null}
