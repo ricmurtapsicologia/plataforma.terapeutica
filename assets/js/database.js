@@ -132,7 +132,7 @@ export async function sanitizeRetiredPatientSnapshot(snapshot,key){
    if(name!=='patients'&&!RETIRED_LINK_STORES.has(name))continue;
    next.stores[name]=(snapshot.stores[name]||[]).filter(row=>{
       const hit=name==='patients'?ids.has(row.id):ids.has(row.patientId);
-      if(hit){removed++;tombs=withDeletedTombstone(tombs,name,row.id,true)}
+      if(hit){if(name==='records'&&row.protectedFinal)throw Error('Limpeza suspensa: prontuário validado vinculado a cadastro de teste.');removed++;tombs=withDeletedTombstone(tombs,name,row.id,true)}
       return !hit;
    });
  }
@@ -143,7 +143,7 @@ export async function sanitizeRetiredPatientSnapshot(snapshot,key){
 // Remove test records atomically, before rendering. Never rewrite unrelated stores or rows.
 export async function purgeRetiredPatientsBeforeRead(key){
  if(!key)return 0;assertMutationAllowed();
- const raw=await exportRawDatabase(),clean=await sanitizeRetiredPatientSnapshot(raw,key);
+ const raw=await exportRawDatabase(),marked=await annotateValidatedRecords(raw,key),clean=await sanitizeRetiredPatientSnapshot(marked,key);
  if(!clean.removed)return 0;
  const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);
  let tombs=await readTombstonesIn(tx);
@@ -165,12 +165,44 @@ export async function purgeRetiredPatientsBeforeRead(key){
  for(const name of new Set([...expected.values()].map(x=>x.name)))notifyChange(name,'','permanent-test-purge');
  return expected.size;
 }
+export const isValidatedRecord=r=>Boolean(r&&(['Finalizado','Validado','Aprovado'].includes(r.status)||r.validatedByProfessional===true||r.professionalValidatedAt));
+function validatedRecordUnchanged(before,after){
+ if(!isValidatedRecord(before))return true;
+ if(!isValidatedRecord(after))return false;
+ const strip=r=>Object.fromEntries(Object.entries(r).filter(([k])=>!['updatedAt','addenda'].includes(k)));
+ const old=Array.isArray(before.addenda)?before.addenda:[],next=Array.isArray(after.addenda)?after.addenda:[];
+ return stable(strip(before))===stable(strip(after))&&old.every((a,i)=>stable(a)===stable(next[i]));
+}
+async function rawRecord(store,id){const db=await openDatabase(),tx=db.transaction(store,'readonly'),done=txDone(tx),row=await requestAsPromise(tx.objectStore(store).get(id));await done;return row||null}
+async function protectValidatedWrite(store,value,key){
+ if(store!=='records')return undefined;
+ const raw=await rawRecord(store,value.id);
+ if(raw){const before=await decryptJson(key,raw.encrypted,'records:'+value.id);if(!validatedRecordUnchanged(before,value))throw Error('Prontuário validado é imutável. Acrescente um adendo.')}
+ return raw;
+}
+async function assertRecordWriteVersions(tx,entries,done){
+ for(const e of entries.filter(x=>x.storeName==='records')){
+  const current=await requestAsPromise(tx.objectStore('records').get(e.id));
+  if(stable(current||null)!==stable(e.previousRecord||null)){tx.abort();await done.catch(()=>{});throw Error('Prontuário alterado em outra operação. Reabra o registro.')}
+ }
+}
+export async function annotateValidatedRecords(snapshot,key){
+ if(!key)return snapshot;
+ const records=await Promise.all((snapshot.stores.records||[]).map(async row=>{
+  const value=await decryptJson(key,row.encrypted,'records:'+row.id);
+  return isValidatedRecord(value)?{...row,protectedFinal:true}:row;
+ }));
+ const ids=new Set(records.filter(r=>r.protectedFinal===true).map(r=>r.id));
+ return {...snapshot,stores:{...snapshot.stores,records},meta:{...snapshot.meta,syncTombstones:(snapshot.meta.syncTombstones||[]).filter(t=>t.storeName!=='records'||!ids.has(t.id))}};
+}
+
 async function prepareEncryptedRow(storeName,value,key){
   validateWrite(storeName,value);
   if(storeName==='patients'&&isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
+  const previousRecord=await protectValidatedWrite(storeName,value,key);
   const aad=`${storeName}:${value.id}`;
   const encrypted=await encryptJson(key,value,aad);
-  return{storeName,id:value.id,value,row:{id:value.id,patientId:value.patientId||'',updatedAt:value.updatedAt||new Date().toISOString(),encrypted}};
+  return{storeName,id:value.id,value,previousRecord,row:{id:value.id,patientId:value.patientId||'',updatedAt:value.updatedAt||new Date().toISOString(),encrypted,...(storeName==='records'&&isValidatedRecord(value)?{protectedFinal:true}:{})}};
 }
 async function prepareBatch(storeName,values,key){
   if(!Array.isArray(values))throw new Error('Lote de gravação inválido.');
@@ -203,6 +235,7 @@ export async function putEncrypted(storeName,value,key){
   const prepared=await prepareEncryptedRow(storeName,value,key);
   const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx);
   await assertNoPermanentWrites(tx,[prepared],done);
+  await assertRecordWriteVersions(tx,[prepared],done);
   tx.objectStore(storeName).put(prepared.row);
   await done;
   await clearTombstone(storeName,value.id);
@@ -214,6 +247,7 @@ export async function bulkPutEncrypted(storeName,values,key){
   if(!prepared.length)return;
   const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),store=tx.objectStore(storeName);
   await assertNoPermanentWrites(tx,prepared,done);
+  await assertRecordWriteVersions(tx,prepared,done);
   for(const item of prepared)store.put(item.row);
   await done;
   await clearTombstones(prepared);
@@ -240,6 +274,7 @@ export async function bulkPutEncryptedAtomic(batches,key,{verify=false}={}){
   if(!normalized.length)return{counts:{},verified:true};
   const db=await openDatabase(),names=['meta',...stores],tx=db.transaction(names,'readwrite'),done=txDone(tx);
   await assertNoPermanentWrites(tx,normalized,done);
+  await assertRecordWriteVersions(tx,normalized,done);
   for(const item of normalized)tx.objectStore(item.storeName).put(item.row);
   await done;
   await clearTombstones(normalized);
@@ -268,20 +303,27 @@ export async function getAllDecrypted(storeName,key){
   if(storeName==='patients'&&decoded.some(isRetiredSyntheticPatient)){await purgeRetiredPatientsBeforeRead(key);return getAllDecrypted(storeName,key)}
   return decoded;
 }
-export async function deleteRecord(storeName,id,{permanent=false}={}){assertMutationAllowed();if(!STORE_NAMES.includes(storeName)||!id)throw Error('Identificador de exclusão inválido.');const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),current=await readTombstonesIn(tx);tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete')}
+export async function deleteRecord(storeName,id,{permanent=false}={}){assertMutationAllowed();if(!STORE_NAMES.includes(storeName)||!id)throw Error('Identificador de exclusão inválido.');const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),current=await readTombstonesIn(tx);const row=await requestAsPromise(tx.objectStore(storeName).get(id));if(storeName==='records'&&row){tx.abort();await done.catch(()=>{});const value=await decryptJson(runtime.key,row.encrypted,'records:'+id);if(isValidatedRecord(value)||row.protectedFinal)throw Error('Exclusão proibida: prontuário validado.');return deleteUnvalidatedRecord(id,row,permanent)}tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete')}
+async function deleteUnvalidatedRecord(id,expected,permanent){
+ const db=await openDatabase(),tx=db.transaction(['meta','records'],'readwrite'),done=txDone(tx),current=await readTombstonesIn(tx),row=await requestAsPromise(tx.objectStore('records').get(id));
+ if(stable(row||null)!==stable(expected)||row?.protectedFinal){tx.abort();await done.catch(()=>{});throw Error('Registro mudou; exclusão bloqueada.')}
+ tx.objectStore('records').delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,'records',id,permanent));await done;notifyChange('records',id,'delete');
+}
 export async function clearStore(storeName){
+ if(storeName==='records'||storeName==='patients'||storeName==='appointments')throw Error('Limpeza em massa de histórico clínico bloqueada.');
   assertMutationAllowed();
   const db=await openDatabase(),readTx=db.transaction(storeName,'readonly'),readDone=txDone(readTx),rows=await requestAsPromise(readTx.objectStore(storeName).getAll());await readDone;
   const tx=db.transaction(storeName,'readwrite'),done=txDone(tx);tx.objectStore(storeName).clear();await done;for(const row of rows)await recordTombstone(storeName,row.id);notifyChange(storeName,'','clear');
 }
-export async function clearAll(){const db=await openDatabase(),tx=db.transaction(['meta',...STORE_NAMES],'readwrite'),done=txDone(tx);tx.objectStore('meta').clear();for(const s of STORE_NAMES)tx.objectStore(s).clear();await done;if(!globalThis.__rmSyncApplying)document.dispatchEvent(new CustomEvent('rm:local-data-cleared'))}
+export async function clearAll(){if((await rawStoreCounts()).records)throw Error('Limpeza integral bloqueada: existem prontuários.');const db=await openDatabase(),tx=db.transaction(['meta',...STORE_NAMES],'readwrite'),done=txDone(tx);tx.objectStore('meta').clear();for(const s of STORE_NAMES)tx.objectStore(s).clear();await done;if(!globalThis.__rmSyncApplying)document.dispatchEvent(new CustomEvent('rm:local-data-cleared'))}
 
 export async function exportRawDatabase(){const db=await openDatabase(),stores={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){stores[name]=[];continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);stores[name]=await requestAsPromise(tx.objectStore(name).getAll());await done}return{format:'rm-local-backup',version:4,exportedAt:new Date().toISOString(),meta:await getAllMeta(),stores}}
 export async function importRawDatabase(payload){
   if(!['rm-local-backup','rmvault-indexed'].includes(payload?.format)||!payload.meta?.vault||!payload.stores)throw new Error('Backup incompatível.');
-  const current=await getMeta('vault');if(runtime.key&&current?.salt&&current.salt===payload.meta.vault.salt&&current.verifier===payload.meta.vault.verifier){const prior=await getMeta('syncTombstones');const combined={...payload,meta:{...payload.meta,syncTombstones:[...(payload.meta.syncTombstones||[]),...(Array.isArray(prior)?prior.filter(t=>t.permanent===true):[])]}};payload=(await sanitizeRetiredPatientSnapshot(combined,runtime.key)).snapshot;}
-  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&currentVault.verifier===payload.meta.vault?.verifier;const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()]);metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id)))store.put(row)}await done;
+  const current=await getMeta('vault');const localRaw=await exportRawDatabase();if((localRaw.stores.records||[]).length){if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||current.verifier!==payload.meta.vault.verifier)throw Error('Restauração bloqueada para preservar prontuários existentes.');const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);const incoming=new Map((payload.stores.records||[]).map(r=>[r.id,r]));for(const row of local.stores.records.filter(r=>r.protectedFinal)){const next=incoming.get(row.id);if(next){const before=await decryptJson(runtime.key,row.encrypted,'records:'+row.id),after=await decryptJson(runtime.key,next.encrypted,'records:'+row.id);if(!validatedRecordUnchanged(before,after)){if(validatedRecordUnchanged(after,before)||!isValidatedRecord(after))incoming.set(row.id,row);else throw Error('Conflito entre prontuários validados: restauração bloqueada.')}}else incoming.set(row.id,row)}payload={...payload,stores:{...payload.stores,records:[...incoming.values()]}};payload=await annotateValidatedRecords(payload,runtime.key);}
+  if(runtime.key&&current?.salt&&current.salt===payload.meta.vault.salt&&current.verifier===payload.meta.vault.verifier){const prior=await getMeta('syncTombstones');const combined={...payload,meta:{...payload.meta,syncTombstones:[...(payload.meta.syncTombstones||[]),...(Array.isArray(prior)?prior.filter(t=>t.permanent===true):[])]}};payload=(await sanitizeRetiredPatientSnapshot(combined,runtime.key)).snapshot;}
+  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&currentVault.verifier===payload.meta.vault?.verifier;const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()]);metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id))||(name==='records'&&row.protectedFinal))store.put(row)}await done;
 }
 export async function rawStoreCounts(){const db=await openDatabase(),out={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){out[name]=0;continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);out[name]=await requestAsPromise(tx.objectStore(name).count());await done}return out}
 export async function dumpDecrypted(key){const out={};for(const name of STORE_NAMES)out[name]=await getAllDecrypted(name,key);return out}
-export async function deleteDatabase(){const db=await openDatabase();try{db.close()}catch{}dbPromise=null;return new Promise((resolve,reject)=>{const req=indexedDB.deleteDatabase(DB_NAME);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Feche outras abas antes de excluir os dados locais.'))})}
+export async function deleteDatabase(){if((await rawStoreCounts()).records)throw Error('Exclusão do banco bloqueada: existem prontuários.');const db=await openDatabase();try{db.close()}catch{}dbPromise=null;return new Promise((resolve,reject)=>{const req=indexedDB.deleteDatabase(DB_NAME);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Feche outras abas antes de excluir os dados locais.'))})}
