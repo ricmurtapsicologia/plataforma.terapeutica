@@ -98,7 +98,7 @@ async function recordTombstone(storeName,id){
 }
 async function assertNoPermanentWrites(tx,entries,done){
   const blocked=new Set((await readTombstonesIn(tx)).filter(permanentTomb).map(t=>tombKey(t.storeName,t.id)));
-  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id)))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador sintético excluído definitivamente.')}
+  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id))||(RETIRED_LINK_STORES.has(e.storeName)&&e.value?.patientId&&blocked.has(tombKey('patients',e.value.patientId))))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador sintético excluído definitivamente.')}
 }
 
 function validateWrite(storeName,value){
@@ -107,24 +107,67 @@ function validateWrite(storeName,value){
   if(!value?.id)throw new Error('Registro sem identificador.');
 }
 // Exact fingerprints of five explicitly confirmed synthetic QA fixtures, not real patient identities.
-const RETIRED_TEST_FIXTURES=new Set([
-  '3edfa3d425ce39416823ea130ec3954a91243bda3d9733efcfd60ae70cfb450e',
-  '6d49856ee9e1724fb2be4cf0349e40478abacb6b7b9ef2a39aaf03134c9473c8',
-  '22513687b9a0551d42971d8c7234e29d115f68059b6cd602c434e092eb9a8557',
-  '5ef59dd8752866348833db1f0d7633f07ec8af7d6466134bb88b3f4320d94dc6',
-  '22dd26cc067c4cef5ffa1c0caa5ca80e4ff486b834ae31665206eb3ab9c0bfff'
-]);
-export async function isRetiredSyntheticPatient(patient){
-  if(!patient||patient.status==='Profissional'||String(patient.cpf||'').replace(/\D/g,'')||String(patient.email||'').trim()||String(patient.phone||'').replace(/\D/g,''))return false;
-  const name=String(patient.name||patient.preferredName||'').trim().toLowerCase();
-  if(!/^[a-z]{5,12}$/.test(name))return false;
-  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(name));
-  const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
-  return RETIRED_TEST_FIXTURES.has(hex);
+// Exact, user-confirmed synthetic test names only; no fuzzy matching or real names.
+const RETIRED_TEST_FIXTURES=new Set(['agageg','gegwegwe','hrehrh','hwwhwh','wafwafwgwg']);
+const normalizedFixtureName=value=>String(value||'').normalize('NFKC').trim().toLowerCase();
+export function isRetiredSyntheticPatient(patient){
+ return Boolean(patient&&patient.status!=='Profissional'&&RETIRED_TEST_FIXTURES.has(normalizedFixtureName(patient.name||patient.preferredName)));
+}
+const RETIRED_LINK_STORES=new Set(['appointments','records','notes','formulations','goals','tasks','materials','documents','payments','consents','communications']);
+// Scan decrypted patient identities before accepting a snapshot; persist tombstones for every exact match.
+export async function sanitizeRetiredPatientSnapshot(snapshot,key){
+ if(!key||!snapshot?.stores||!snapshot.meta)return{snapshot,removed:0,patientIds:[]};
+ const ids=new Set((snapshot.meta.syncTombstones||[]).filter(t=>t.storeName==='patients'&&t.permanent===true).map(t=>t.id));
+ let matched=0;const matchedIds=new Set();
+ for(const row of snapshot.stores.patients||[]){
+   if(ids.has(row.id))continue;
+   const value=await decryptJson(key,row.encrypted,'patients:'+row.id);
+   if(value?.id!==row.id)throw Error('Identidade cifrada de paciente inconsistente.');
+   if(isRetiredSyntheticPatient(value)){ids.add(row.id);matchedIds.add(row.id);matched++}
+ }
+ if(!ids.size)return{snapshot,removed:0,patientIds:[]};
+ const next={...snapshot,meta:{...snapshot.meta},stores:{...snapshot.stores}};
+ let tombs=Array.isArray(snapshot.meta.syncTombstones)?[...snapshot.meta.syncTombstones]:[];
+ let removed=0;
+ for(const name of STORE_NAMES){
+   if(name!=='patients'&&!RETIRED_LINK_STORES.has(name))continue;
+   next.stores[name]=(snapshot.stores[name]||[]).filter(row=>{
+      const hit=name==='patients'?ids.has(row.id):ids.has(row.patientId);
+      if(hit){removed++;tombs=withDeletedTombstone(tombs,name,row.id,true)}
+      return !hit;
+   });
+ }
+ for(const id of matchedIds)tombs=withDeletedTombstone(tombs,'patients',id,true);
+ next.meta.syncTombstones=retainTombstones(tombs);
+ return{snapshot:next,removed,patientIds:[...ids]};
+}
+// Remove test records atomically, before rendering. Never rewrite unrelated stores or rows.
+export async function purgeRetiredPatientsBeforeRead(key){
+ if(!key)return 0;assertMutationAllowed();
+ const raw=await exportRawDatabase(),clean=await sanitizeRetiredPatientSnapshot(raw,key);
+ if(!clean.removed)return 0;
+ const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);
+ let tombs=await readTombstonesIn(tx);
+ const expected=new Map();
+ for(const name of STORE_NAMES){
+   const kept=new Set((clean.snapshot.stores[name]||[]).map(row=>row.id));
+   for(const row of raw.stores[name]||[])if(!kept.has(row.id))expected.set(tombKey(name,row.id),{name,row});
+ }
+ // Refuse a concurrent change; retry on the next load rather than delete a changed identity.
+ for(const {name,row} of expected.values()){
+   const current=await requestAsPromise(tx.objectStore(name).get(row.id));
+   if(current&&JSON.stringify(current)!==JSON.stringify(row)){tx.abort();await done.catch(()=>{});throw Error('Cadastro mudou durante a limpeza de teste. Recarregue a plataforma.')}
+ }
+ for(const {name,row} of expected.values()){
+   tx.objectStore(name).delete(row.id);tombs=withDeletedTombstone(tombs,name,row.id,true);
+ }
+ writeTombstonesIn(tx,tombs);await done;
+ for(const name of new Set([...expected.values()].map(x=>x.name)))notifyChange(name,'','permanent-test-purge');
+ return expected.size;
 }
 async function prepareEncryptedRow(storeName,value,key){
   validateWrite(storeName,value);
-  if(storeName==='patients'&&await isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
+  if(storeName==='patients'&&isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
   const aad=`${storeName}:${value.id}`;
   const encrypted=await encryptJson(key,value,aad);
   return{storeName,id:value.id,value,row:{id:value.id,patientId:value.patientId||'',updatedAt:value.updatedAt||new Date().toISOString(),encrypted}};
