@@ -2,8 +2,8 @@ export const stamp=value=>String(value||'');
 export const rowKey=(store,id)=>`${store}:${id}`;
 export const tombstoneKey=t=>`${t.storeName}:${t.id}`;
 const permanent=t=>t?.permanent===true;
-const newerTombstone=(t,prior)=>!prior||(permanent(t)!==permanent(prior)?permanent(t):stamp(t.deletedAt)>stamp(prior.deletedAt));
-const signature=s=>`${s.kind}|${s.stamp}${permanent(s.tomb)?'|permanent'+(s.physicalRow?'|stale-row':''):''}`;
+const newerTombstone=(t,prior)=>!prior||(permanent(t)!==permanent(prior)?permanent(t):Boolean(t?.retiredFixture)!==Boolean(prior?.retiredFixture)?Boolean(t?.retiredFixture):stamp(t.deletedAt)>stamp(prior.deletedAt));
+const signature=s=>`${s.kind}|${s.stamp}${permanent(s.tomb)?'|permanent'+(s.tomb?.retiredFixture?'|retired-fixture':'')+(s.physicalRow?'|stale-row':''):''}`;
 
 export function latestTombstones(snapshot){const map=new Map();for(const t of snapshot?.meta?.syncTombstones||[]){if(!t?.storeName||!t?.id)continue;const k=tombstoneKey(t),prior=map.get(k);if(newerTombstone(t,prior))map.set(k,t)}return map}
 export function entityState(snapshot,store,id){const row=(snapshot?.stores?.[store]||[]).find(x=>x?.id===id),tomb=latestTombstones(snapshot).get(rowKey(store,id)),rowStamp=stamp(row?.updatedAt),delStamp=stamp(tomb?.deletedAt);if(permanent(tomb)||delStamp&&delStamp>=rowStamp)return{kind:'d',stamp:delStamp,row:null,tomb,physicalRow:Boolean(row)};if(row)return{kind:'r',stamp:rowStamp,row,tomb};return{kind:'n',stamp:'',row:null,tomb:null}}
