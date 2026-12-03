@@ -5,7 +5,11 @@ export const LIVE_TEST_MAX_MINUTES=3;
 export const TODAY_CLEANUP_MAX_MINUTES=10;
 
 export function isPlaceholderRecord(record){
-  return record?.source?.type==='missing-record-placeholder'||String(record?.id||'').startsWith('missing_record_')||String(record?.text||'').trim()==='Não há prontuário.';
+  const text=String(record?.text||'').trim();
+  if(text==='Não há prontuário.')return true;
+  // Never hide substantive clinical content merely because a former placeholder ID was reused.
+  if(text)return false;
+  return record?.source?.type==='missing-record-placeholder'||String(record?.id||'').startsWith('missing_record_');
 }
 
 export function recordMatchesAppointment(record,appointment){
