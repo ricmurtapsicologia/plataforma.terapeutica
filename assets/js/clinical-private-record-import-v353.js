@@ -1,5 +1,5 @@
 import {data,runtime,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic} from './database.js';
+import {bulkPutEncryptedAtomic,isValidatedRecord} from './database.js';
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity} from './clinical-intake-core-v310.mjs';
 
@@ -46,9 +46,13 @@ function resolvePatientAndAppointment(patientSpec,spec={}){
 }
 function linkedTo(record,appointment){const key=sessionKey(appointment);return Boolean(record&&(record.appointmentId===appointment?.id||record.clinicalSessionId===key))}
 function existingFor(patientId,spec,appointment){
-  const exact=arr(data.records).filter(r=>r?.patientId===patientId&&r?.date===spec.date&&(!spec.time||!r.time||String(r.time).slice(0,5)===String(spec.time).slice(0,5))&&linkedTo(r,appointment)).sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')))[0];
+  const exact=arr(data.records).filter(r=>r?.patientId===patientId&&r?.date===spec.date&&(!spec.time||!r.time||String(r.time).slice(0,5)===String(spec.time).slice(0,5))&&linkedTo(r,appointment)).sort((a,b)=>Number(isValidatedRecord(b))-Number(isValidatedRecord(a))||String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')))[0];
+  if(exact&&isValidatedRecord(exact))return exact;
+  // Preserve validated records even when the calendar regenerated session identifiers.
+  const protectedCandidates=arr(data.records).filter(r=>r.patientId===patientId&&isValidatedRecord(r)&&r.date===spec.date&&(!spec.time||!r.time||String(r.time).slice(0,5)===String(spec.time).slice(0,5)));
+  if(protectedCandidates.length)return protectedCandidates[0];
   if(exact)return exact;
-  return arr(data.records).filter(r=>r?.patientId===patientId&&r?.status!=='Finalizado'&&r?.date===spec.date&&(!spec.time||!r.time||String(r.time).slice(0,5)===String(spec.time).slice(0,5))&&!r.appointmentId&&!r.clinicalSessionId).sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')))[0]||null;
+  return arr(data.records).filter(r=>r?.patientId===patientId&&!isValidatedRecord(r)&&r?.date===spec.date&&(!spec.time||!r.time||String(r.time).slice(0,5)===String(spec.time).slice(0,5))&&!r.appointmentId&&!r.clinicalSessionId).sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')))[0]||null;
 }
 function stableRecordId(patient,appointment,spec){return `record_private_${safeId(patient.id)}_${safeId(sessionKey(appointment)||`${spec.date}_${spec.time||''}`)}`}
 async function gfetch(url,token){const response=await fetch(url,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'});if(!response.ok)throw new Error(`Google Drive respondeu ${response.status}.`);return response}
@@ -65,12 +69,12 @@ async function applyPatch(patch,file){
       if(!patient){missingPatient++;continue}
       if(!appointment){missingSession++;continue}
       const key=sessionKey(appointment),at=nowISO();
-      for(const stale of arr(data.records).filter(r=>r?.patientId===patient.id&&linkedTo(r,appointment)&&r?.date&&r.date!==spec.date)){
+      for(const stale of arr(data.records).filter(r=>r?.patientId===patient.id&&linkedTo(r,appointment)&&r?.date&&r.date!==spec.date&&!isValidatedRecord(r))){
         const repaired={...stale,appointmentId:'',clinicalSessionId:'',updatedAt:at,source:{...(stale.source||{}),linkRepair:{kind:'private-record-import-v356',detachedFrom:appointment.id,at}}};
         writes.set(repaired.id,repaired);repairs++;
       }
       const existing=existingFor(patient.id,spec,appointment);
-      if(existing?.status==='Finalizado'){skippedFinal++;continue}
+      if(existing&&isValidatedRecord(existing)){skippedFinal++;continue}
       const status=String(spec.status||'Finalizado')==='Rascunho'?'Rascunho':'Finalizado';
       const row={
         ...(existing||{}),
