@@ -196,6 +196,20 @@ export async function annotateValidatedRecords(snapshot,key){
  return {...snapshot,stores:{...snapshot.stores,records},meta:{...snapshot.meta,syncTombstones:(snapshot.meta.syncTombstones||[]).filter(t=>t.storeName!=='records'||!ids.has(t.id))}};
 }
 
+export async function reconcileValidatedSnapshots(local,remote,key){
+ const l=await annotateValidatedRecords(local,key),r=await annotateValidatedRecords(remote,key);
+ const lm=new Map((l.stores.records||[]).map(x=>[x.id,x])),rm=new Map((r.stores.records||[]).map(x=>[x.id,x]));
+ for(const id of new Set([...lm.keys(),...rm.keys()])){
+  const a=lm.get(id),b=rm.get(id);
+  if(!a?.protectedFinal||!b?.protectedFinal)continue;
+  const av=await decryptJson(key,a.encrypted,'records:'+id),bv=await decryptJson(key,b.encrypted,'records:'+id);
+  const forward=validatedRecordUnchanged(av,bv),backward=validatedRecordUnchanged(bv,av);
+  if(!forward&&!backward)throw Error('Conflito entre versões validadas de prontuário: sincronização suspensa para preservar ambas.');
+  const chosen=forward&&!backward?b:backward&&!forward?a:String(b.updatedAt||'')>String(a.updatedAt||'')?b:a;
+  lm.set(id,chosen);rm.set(id,chosen);
+ }
+ return {local:{...l,stores:{...l.stores,records:[...lm.values()]}},remote:{...r,stores:{...r.stores,records:[...rm.values()]}}};
+}
 async function prepareEncryptedRow(storeName,value,key){
   validateWrite(storeName,value);
   if(storeName==='patients'&&isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
