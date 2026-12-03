@@ -7,7 +7,7 @@ import {renderDashboard} from './modules/dashboard.js';
 import {renderAppointments} from './modules/appointments.js';
 import {renderPatients,renderPatientSummary,renderTimeline} from './modules/patients.js?rev=clinical-patient-switcher-v396';
 import {renderSessionFlow} from './modules/sessions.js';
-import {renderRecords,renderNotes} from './modules/records.js';
+import {renderRecords,renderNotes} from './modules/records.js?rev=clinical-record-recovery-v401';
 import {renderFormulation} from './modules/formulation.js';
 import {renderPlans} from './modules/plans.js';
 import {renderTasks} from './modules/tasks.js';
