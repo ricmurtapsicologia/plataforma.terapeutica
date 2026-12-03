@@ -1,9 +1,9 @@
 import {data,runtime,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic,isValidatedRecord,getDecryptedById} from './database.js';
+import {bulkPutEncryptedAtomic,isValidatedRecord,getDecryptedById,getAllDecrypted} from './database.js';
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity} from './clinical-intake-core-v310.mjs';
 
-const VERSION='4.0.1';
+const VERSION='4.0.2';
 const PATCH_PREFIX='RM Clinical Reconciliation Patch';
 const APPLIED_KEY='rm.private.records.patch.applied.v356';
 const arr=value=>Array.isArray(value)?value.filter(Boolean):[];
@@ -67,7 +67,8 @@ function recoveryTarget(patientSpec,spec,patients,appointments,records){
  const people=arr(patients).filter(p=>[...namesOf(p)].some(n=>wanted.has(n)));
  if(people.length!==1)return {missingPatient:1};
  const patient=people[0];
- const matches=arr(appointments).filter(a=>a.patientId===patient.id&&a.date===spec.date&&String(a.time||'').slice(0,5)===String(spec.time||'').slice(0,5)&&a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou');
+ if(patientSpec?.code&&String(patient.code||'').trim()!==String(patientSpec.code).trim())return {missingPatient:1};
+ const matches=arr(appointments).filter(a=>a.patientId===patient.id&&a.date===spec.date&&String(a.time||'').slice(0,5)===String(spec.time||'').slice(0,5)&&a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou'&&(a.status==='Realizada'||['Presente','Compareceu'].includes(a.attendanceStatus)||Boolean(a.sessionEndedAt)));
  if(matches.length!==1)return {missingSession:1};
  const appointment=matches[0],sameDate=arr(records).filter(r=>r.patientId===patient.id&&r.date===spec.date);
  if(sameDate.some(r=>isValidatedRecord(r)||(String(r.text||'').trim()&&String(r.text).trim()!=='Não há prontuário.')))return {preserved:1};
@@ -76,28 +77,41 @@ function recoveryTarget(patientSpec,spec,patients,appointments,records){
  if(linked.some(r=>r.date!==spec.date)||linked.length>1||sameDate.length>1)return {missingSession:1};
  return {patient,appointment,existing:sameDate[0]||null};
 }
+function originalFromCheckpoints(settings,patient,appointment,spec){
+ const originals=arr(settings).filter(s=>s.kind==='clinicalHealthRollback').flatMap(s=>arr(s.snapshot?.records)).filter(r=>r.id&&r.patientId===patient.id&&r.date===spec.date&&isValidatedRecord(r)&&String(r.text||'').trim()&&String(r.text).trim()!=='Não há prontuário.'&&((linkedTo(r,appointment))||Boolean(r.source?.fileId&&r.source.fileId===spec.sourceFileId)));
+ const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+ const distinct=new Map(originals.map(r=>[JSON.stringify(canonical(r)),r]));
+ if(distinct.size>1)throw Error('Mais de uma versão homologada no checkpoint. Recuperação bloqueada para revisão.');
+ return distinct.size===1?[...distinct.values()][0]:null;
+}
+
 async function applyRecoveryPatch(patch,file){
- let imported=0,missingPatient=0,missingSession=0,preserved=0;
+ let imported=0,missingPatient=0,missingSession=0,preserved=0,restoredOriginal=0;
  for(const patientSpec of arr(patch.patients)){
   for(const spec of arr(patientSpec.records)){
    if(!spec.date||!spec.time||!spec.sourceFileId||!String(spec.text||'').trim()||spec.status!=='Rascunho'){missingSession++;continue}
-   const target=recoveryTarget(patientSpec,spec,data.patients,data.appointments,data.records);
+   const [patients,appointments,records,settings]=await Promise.all(['patients','appointments','records','settings'].map(store=>getAllDecrypted(store,runtime.key)));
+   const target=recoveryTarget(patientSpec,spec,patients,appointments,records);
    if(!target.patient){missingPatient+=target.missingPatient||0;missingSession+=target.missingSession||0;preserved+=target.preserved||0;continue}
-   const {patient,appointment,existing}=target,at=nowISO(),id=existing?.id||stableRecordId(patient,appointment,spec);
-   if(arr(data.records).some(r=>r.id===id&&r.id!==existing?.id)){missingSession++;continue}
-   const row={...(existing||{}),id,patientId:patient.id,appointmentId:appointment.id,clinicalSessionId:sessionKey(appointment),date:spec.date,time:String(spec.time).slice(0,5),title:String(spec.title||'Evolução reconstruída — revisar'),text:String(spec.text).trim(),followup:String(spec.followup||'').trim(),status:'Rascunho',requiresReview:true,createdAt:existing?.createdAt||at,updatedAt:at,source:{kind:'private-recovery-v2',fileId:spec.sourceFileId,patchFileId:file.id,importedAt:at,reconstructed:true}};
+   const {patient,appointment,existing}=target,at=nowISO(),original=originalFromCheckpoints(settings,patient,appointment,spec),id=original?.id||existing?.id||stableRecordId(patient,appointment,spec);
+   if(records.some(r=>r.id===id&&r.id!==existing?.id)){missingSession++;continue}
+   const row=original||{...(existing||{}),id,patientId:patient.id,appointmentId:appointment.id,clinicalSessionId:sessionKey(appointment),date:spec.date,time:String(spec.time).slice(0,5),title:String(spec.title||'Evolução reconstruída — revisar'),text:String(spec.text).trim(),followup:String(spec.followup||'').trim(),status:'Rascunho',requiresReview:true,createdAt:existing?.createdAt||at,updatedAt:at,source:{kind:'private-recovery-v2',fileId:spec.sourceFileId,patchFileId:file.id,importedAt:at,reconstructed:true}};
    // Check the underlying encrypted store too; never overwrite a record that appeared after the in-memory lookup.
    const prior=await getDecryptedById('records',id,runtime.key);
    if(prior&&(isValidatedRecord(prior)||(String(prior.text||'').trim()&&String(prior.text).trim()!=='Não há prontuário.'))){preserved++;continue}
    if(prior&&(!existing||prior.updatedAt!==existing.updatedAt)){missingSession++;continue}
-   await bulkPutEncryptedAtomic([{storeName:'records',values:[row]}],runtime.key,{verify:true});
+   // Preserve a verified encrypted pre-write checkpoint, scoped to this patient/session.
+   const checkpoint={id:'clinical-recovery-checkpoint-'+safeId(patient.id)+'-'+safeId(sessionKey(appointment))+'-'+safeId(at),kind:'clinicalRecoveryCheckpoint',createdAt:at,updatedAt:at,snapshot:{patient,appointment,records:records.filter(r=>r.patientId===patient.id&&r.date===spec.date)}};
+   await bulkPutEncryptedAtomic([{storeName:'settings',values:[checkpoint]}],runtime.key,{verify:true});
+   await bulkPutEncryptedAtomic([{storeName:'records',values:[row]}],runtime.key,{verify:true,recoveryOnly:true});
+   if(original)restoredOriginal++;
    const check=await getDecryptedById('records',id,runtime.key);
-   if(!check||check.text!==row.text||check.patientId!==row.patientId||check.date!==row.date||check.status!=='Rascunho')throw Error('Falha na conferência do registro recuperado.');
+   if(!check||check.text!==row.text||check.patientId!==row.patientId||check.date!==row.date||check.status!==row.status)throw Error('Falha na conferência do registro recuperado.');
    const i=data.records.findIndex(r=>r.id===id);if(i>=0)data.records[i]=check;else data.records.push(check);imported++;
   }
  }
  if(imported){document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{kind:'private-record-import-v356',records:imported,at:nowISO()}}));window.__rmRender?.()}
- return {imported,repairs:0,skippedFinal:preserved,missingPatient,missingSession};
+ return {imported,restoredOriginal,repairs:0,skippedFinal:preserved,missingPatient,missingSession};
 }
 
 async function applyPatch(patch,file){
@@ -173,4 +187,4 @@ document.addEventListener('rm:google-workspace-authorized',()=>setTimeout(()=>vo
 document.addEventListener('rm:local-data-changed',event=>{if(String(event?.detail?.kind||'')==='private-record-import-v356')return;setTimeout(()=>void run(),500)});
 globalThis.__rmPrivateRecordImport={version:VERSION,run,status:()=>globalThis.__rmPrivateRecordImportStatus||null};
 
-document.addEventListener('click',async e=>{const b=e.target.closest?.('[data-rm-private-recover]');if(!b)return;e.preventDefault();e.stopImmediatePropagation();b.disabled=true;const output=document.getElementById('rm-private-recovery-status');if(output)output.textContent='Verificando o pacote privado e a base clínica…';try{const result=await run({manual:true});const message=result?.error|| (result?.imported?'Recuperação gravada e conferida. Revise o rascunho no histórico.':result?.unresolved?'Recuperação bloqueada: identificação ou vínculo da sessão não é inequívoco.':result?.skippedFinal?'Registro existente preservado; consulte o histórico.':'Nenhuma alteração necessária.');const el=document.getElementById('rm-private-recovery-status');if(el)el.textContent=message;else globalThis.alert(message)}catch(err){if(output)output.textContent=String(err?.message||err)}finally{b.disabled=false}},true);
+document.addEventListener('click',async e=>{const b=e.target.closest?.('[data-rm-private-recover]');if(!b)return;e.preventDefault();e.stopImmediatePropagation();b.disabled=true;const output=document.getElementById('rm-private-recovery-status');if(output)output.textContent='Verificando o pacote privado e a base clínica…';try{const result=await run({manual:true});const message=result?.error|| (result?.imported?(result.restoredOriginal?'Original homologado recuperado e conferido.':'Recuperação gravada e conferida. Revise o rascunho no histórico.'):result?.unresolved?'Recuperação bloqueada: identificação ou vínculo da sessão não é inequívoco.':result?.skippedFinal?'Registro existente preservado; consulte o histórico.':'Nenhuma alteração necessária.');const el=document.getElementById('rm-private-recovery-status');if(el)el.textContent=message;else globalThis.alert(message)}catch(err){if(output)output.textContent=String(err?.message||err)}finally{b.disabled=false}},true);
