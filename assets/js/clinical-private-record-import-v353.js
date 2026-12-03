@@ -3,7 +3,7 @@ import {bulkPutEncryptedAtomic,isValidatedRecord,getDecryptedById} from './datab
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity} from './clinical-intake-core-v310.mjs';
 
-const VERSION='3.5.6';
+const VERSION='4.0.1';
 const PATCH_PREFIX='RM Clinical Reconciliation Patch';
 const APPLIED_KEY='rm.private.records.patch.applied.v356';
 const arr=value=>Array.isArray(value)?value.filter(Boolean):[];
@@ -71,7 +71,7 @@ function recoveryTarget(patientSpec,spec,patients,appointments,records){
  if(matches.length!==1)return {missingSession:1};
  const appointment=matches[0],sameDate=arr(records).filter(r=>r.patientId===patient.id&&r.date===spec.date);
  if(sameDate.some(r=>isValidatedRecord(r)||(String(r.text||'').trim()&&String(r.text).trim()!=='Não há prontuário.')))return {preserved:1};
- if(sameDate.some(r=>r.time&&String(r.time).slice(0,5)!==String(spec.time).slice(0,5)))return {missingSession:1};
+ if(sameDate.some(r=>r.time&&String(r.time).slice(0,5)!==String(spec.time).slice(0,5)&&!linkedTo(r,appointment)))return {missingSession:1};
  const linked=arr(records).filter(r=>r.patientId===patient.id&&linkedTo(r,appointment));
  if(linked.some(r=>r.date!==spec.date)||linked.length>1||sameDate.length>1)return {missingSession:1};
  return {patient,appointment,existing:sameDate[0]||null};
@@ -147,15 +147,16 @@ async function applyPatch(patch,file){
   return{imported,repairs,skippedFinal,missingPatient,missingSession};
 }
 
-async function run(){
-  if(running||runtime.locked||!runtime.key||!runtime.dataReady)return null;
+async function run({manual=false}={}){
+  if(running||runtime.locked||!runtime.key||!runtime.dataReady)return {error:'Base clínica indisponível ou recuperação em andamento.'};
   running=true;
   try{
-    const auth=await loadWorkspaceAuthorization([DRIVE_READONLY_SCOPE]);if(!auth?.ok)return null;
-    const file=await latestPatch(auth.token);if(!file)return null;
+    const auth=await loadWorkspaceAuthorization([DRIVE_READONLY_SCOPE]);if(!auth?.ok)return {error:'Reconecte o Google Workspace em Configurações para autorizar leitura privada.'};
+    const file=await latestPatch(auth.token);if(!file)return {error:'Nenhum pacote privado de recuperação localizado no Drive.'};
     const marker=`${file.id}:${file.modifiedTime||''}`;
-    if(localStorage.getItem(APPLIED_KEY)===marker)return{alreadyApplied:true};
-    const patch=await readPatch(file,auth.token),result=await applyPatch(patch,file);
+    const patch=await readPatch(file,auth.token);
+    if(!manual&&patch.schema!=='rm-clinical-recovery-only-v2'&&localStorage.getItem(APPLIED_KEY)===marker)return{alreadyApplied:true};
+    const result=await applyPatch(patch,file);
     const unresolved=Number(result.missingPatient||0)+Number(result.missingSession||0);
     if(unresolved===0)localStorage.setItem(APPLIED_KEY,marker);else localStorage.removeItem(APPLIED_KEY);
     globalThis.__rmPrivateRecordImportStatus={version:VERSION,fileId:file.id,fileName:file.name,...result,unresolved,at:nowISO()};
@@ -163,7 +164,7 @@ async function run(){
   }catch(error){
     console.warn('Importação privada de prontuário:',error);
     globalThis.__rmPrivateRecordImportStatus={version:VERSION,error:String(error?.message||error),at:nowISO()};
-    return null;
+    return globalThis.__rmPrivateRecordImportStatus;
   }finally{running=false}
 }
 
@@ -171,3 +172,5 @@ document.addEventListener('rm:data-ready',()=>setTimeout(()=>void run(),900));
 document.addEventListener('rm:google-workspace-authorized',()=>setTimeout(()=>void run(),600));
 document.addEventListener('rm:local-data-changed',event=>{if(String(event?.detail?.kind||'')==='private-record-import-v356')return;setTimeout(()=>void run(),500)});
 globalThis.__rmPrivateRecordImport={version:VERSION,run,status:()=>globalThis.__rmPrivateRecordImportStatus||null};
+
+document.addEventListener('click',async e=>{const b=e.target.closest?.('[data-rm-private-recover]');if(!b)return;e.preventDefault();e.stopImmediatePropagation();b.disabled=true;const output=document.getElementById('rm-private-recovery-status');if(output)output.textContent='Verificando o pacote privado e a base clínica…';try{const result=await run({manual:true});const message=result?.error|| (result?.imported?'Recuperação gravada e conferida. Revise o rascunho no histórico.':result?.unresolved?'Recuperação bloqueada: identificação ou vínculo da sessão não é inequívoco.':result?.skippedFinal?'Registro existente preservado; consulte o histórico.':'Nenhuma alteração necessária.');const el=document.getElementById('rm-private-recovery-status');if(el)el.textContent=message;else globalThis.alert(message)}catch(err){if(output)output.textContent=String(err?.message||err)}finally{b.disabled=false}},true);
