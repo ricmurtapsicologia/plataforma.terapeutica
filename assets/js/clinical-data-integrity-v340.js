@@ -1,5 +1,6 @@
 import {data,runtime,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.js';
+import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById,isValidatedRecord} from './database.js';
+import {isPlaceholderRecord} from './clinical-documentation-policy-v374.mjs?rev=clinical-integrity-v402';
 import {addActivity} from './audit.js';
 import {normalizeIdentity} from './clinical-intake-core-v310.mjs';
 import {appointmentIsPerformed,paymentStateForAppointment,sessionReferenceValue} from './payment-status-v322.mjs';
@@ -20,7 +21,7 @@ function linkedCount(patientId){return LINK_STORES.reduce((sum,store)=>sum+arr(d
 function substantiveCount(patientId){return SUBSTANTIVE_STORES.reduce((sum,store)=>sum+arr(data[store]).filter(row=>row?.patientId===patientId).length,0)}
 function completeness(patient){return['code','cpf','email','phone','preferredName','occupation','summary'].reduce((n,key)=>n+(String(patient?.[key]||'').trim()?1:0),0)+linkedCount(patient?.id)*4}
 function mergeFields(primary,secondary){const next={...primary};for(const[key,value]of Object.entries(secondary||{})){if(['id','createdAt','updatedAt'].includes(key))continue;if((next[key]===undefined||next[key]===null||next[key]===''||(Array.isArray(next[key])&&!next[key].length))&&value!==undefined&&value!==null&&value!=='')next[key]=value}next.updatedAt=nowISO();next.mergedDuplicateAt=nowISO();return next}
-function placeholderRecord(record){return record?.source?.type==='missing-record-placeholder'||String(record?.id||'').startsWith('missing_record_')||String(record?.text||'').trim()==='Não há prontuário.'}
+function placeholderRecord(record){return !isValidatedRecord(record)&&isPlaceholderRecord(record)}
 function recordMatchesAppointment(record,a){if(record?.patientId!==a?.patientId)return false;if(record?.appointmentId===a?.id)return true;if(a?.clinicalSessionId&&record?.clinicalSessionId===a.clinicalSessionId)return true;return record?.date===a?.date&&(!record?.time||!a?.time||record.time===a.time)}
 function recordsForAppointment(a){return arr(data.records).filter(r=>recordMatchesAppointment(r,a)).sort((x,y)=>String(y.updatedAt||y.createdAt||'').localeCompare(String(x.updatedAt||x.createdAt||'')))}
 
@@ -45,9 +46,11 @@ async function mergeSafeDuplicates(){
   for(const[left,right]of duplicatePairs()){
     if(!arr(data.patients).some(p=>p?.id===left.id)||!arr(data.patients).some(p=>p?.id===right.id))continue;
     const primary=completeness(left)>=completeness(right)?left:right,secondary=primary.id===left.id?right:left,writes=[];
-    for(const store of LINK_STORES){const changed=[];for(const row of arr(data[store]))if(row?.patientId===secondary.id){row.patientId=primary.id;row.updatedAt=nowISO();changed.push({...row})}if(changed.length)writes.push({storeName:store,values:changed})}
-    const mergedPatient=mergeFields(primary,secondary);Object.assign(primary,mergedPatient);writes.push({storeName:'patients',values:[mergedPatient]});
-    await bulkPutEncryptedAtomic(writes,runtime.key,{verify:true});await deleteRecord('patients',secondary.id);data.patients=arr(data.patients).filter(p=>p?.id!==secondary.id);if(runtime.selectedPatientId===secondary.id)runtime.selectedPatientId=primary.id;merged++;await addActivity('Cadastro duplicado consolidado com verificação de identidade',{entity:'patients',patientId:primary.id,entityId:secondary.id})
+    // No automatic merge across protected clinical identities, or based on name alone.
+    if(!strongIdentityMatch(left,right)||arr(data.records).some(r=>r.patientId===secondary.id&&isValidatedRecord(r)))continue;
+    for(const store of LINK_STORES){const changed=[];for(const row of arr(data[store]))if(row?.patientId===secondary.id){changed.push({...row,patientId:primary.id,updatedAt:nowISO()})}if(changed.length)writes.push({storeName:store,values:changed})}
+    const mergedPatient=mergeFields(primary,secondary);writes.push({storeName:'patients',values:[mergedPatient]});
+    await bulkPutEncryptedAtomic(writes,runtime.key,{verify:true});for(const batch of writes){for(const row of batch.values){const i=arr(data[batch.storeName]).findIndex(x=>x.id===row.id);if(i>=0)data[batch.storeName][i]=row}}await deleteRecord('patients',secondary.id);data.patients=arr(data.patients).filter(p=>p?.id!==secondary.id);if(runtime.selectedPatientId===secondary.id)runtime.selectedPatientId=primary.id;merged++;await addActivity('Cadastro duplicado consolidado com verificação de identidade',{entity:'patients',patientId:primary.id,entityId:secondary.id})
   }
   return merged
 }
@@ -69,7 +72,7 @@ async function purgeVerifiedSupersededPlaceholders(){
     const replacement=arr(data.records).find(r=>r?.id!==placeholder.id&&!placeholderRecord(r)&&recordMatchesAppointment(r,{id:placeholder.appointmentId,clinicalSessionId:placeholder.clinicalSessionId,patientId:placeholder.patientId,date:placeholder.date,time:placeholder.time}));
     if(!replacement)continue;const readback=await getDecryptedById('records',replacement.id,runtime.key);if(readback&&!placeholderRecord(readback))obsolete.push(placeholder)
   }
-  for(const row of obsolete)await deleteRecord('records',row.id);if(obsolete.length){const ids=new Set(obsolete.map(r=>r.id));data.records=arr(data.records).filter(r=>!ids.has(r.id));await addActivity('Placeholder de prontuário removido somente após persistência verificada do substituto',{entity:'records',count:obsolete.length})}return obsolete.length
+  for(const row of obsolete)await deleteRecord('records',row.id,{placeholderOnly:true});if(obsolete.length){const ids=new Set(obsolete.map(r=>r.id));data.records=arr(data.records).filter(r=>!ids.has(r.id));await addActivity('Placeholder de prontuário removido somente após persistência verificada do substituto',{entity:'records',count:obsolete.length})}return obsolete.length
 }
 async function ensureMissingRecordPlaceholders(){
   const rows=[];
