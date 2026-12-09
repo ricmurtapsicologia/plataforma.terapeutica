@@ -3,11 +3,11 @@ import {bulkPutEncryptedAtomic,isValidatedRecord,getDecryptedById} from './datab
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity} from './clinical-intake-core-v310.mjs';
 
-const VERSION='4.0.1';
+const VERSION='4.0.2';
 const PATCH_PREFIX='RM Clinical Reconciliation Patch';
 const APPLIED_KEY='rm.private.records.patch.applied.v356';
 const arr=value=>Array.isArray(value)?value.filter(Boolean):[];
-let running=false;
+let running=false,syncConflict=false,pollTimer=null;
 
 function norm(value=''){return normalizeIdentity(String(value||''))}
 function safeId(value=''){return String(value||'').replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,180)}
@@ -56,7 +56,7 @@ function existingFor(patientId,spec,appointment){
 }
 function stableRecordId(patient,appointment,spec){return `record_private_${safeId(patient.id)}_${safeId(sessionKey(appointment)||`${spec.date}_${spec.time||''}`)}`}
 async function gfetch(url,token){const response=await fetch(url,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'});if(!response.ok)throw new Error(`Google Drive respondeu ${response.status}.`);return response}
-async function latestPatch(token){const url=new URL('https://www.googleapis.com/drive/v3/files');url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and name contains '${PATCH_PREFIX}'`);url.searchParams.set('orderBy','modifiedTime desc');url.searchParams.set('pageSize','10');url.searchParams.set('fields','files(id,name,modifiedTime)');const json=await(await gfetch(url,token)).json();return arr(json.files)[0]||null}
+async function latestPatch(token){const url=new URL('https://www.googleapis.com/drive/v3/files');url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and 'me' in owners and name contains '${PATCH_PREFIX}'`);url.searchParams.set('orderBy','modifiedTime desc');url.searchParams.set('pageSize','10');url.searchParams.set('fields','files(id,name,modifiedTime,shared,ownedByMe)');const json=await(await gfetch(url,token)).json();const file=arr(json.files)[0];if(file&&(file.shared!==false||file.ownedByMe!==true))throw Error('Pacote de recuperação não comprovado como privado.');return file||null}
 async function readPatch(file,token){const url=`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent('text/plain')}`;const text=await(await gfetch(url,token)).text(),start=text.indexOf('{'),end=text.lastIndexOf('}');if(start<0||end<=start)throw new Error('Patch clínico privado sem JSON válido.');const patch=JSON.parse(text.slice(start,end+1));if(!['rm-clinical-reconciliation-patch-v1','rm-clinical-recovery-only-v2'].includes(patch?.schema))throw new Error('Patch clínico privado incompatível.');return patch}
 
 
@@ -148,7 +148,7 @@ async function applyPatch(patch,file){
 }
 
 async function run({manual=false}={}){
-  if(running||runtime.locked||!runtime.key||!runtime.dataReady)return {error:'Base clínica indisponível ou recuperação em andamento.'};
+  if(running||runtime.locked||!runtime.key||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying||syncConflict)return {error:'Base clínica indisponível ou recuperação em andamento.'};
   running=true;
   try{
     const auth=await loadWorkspaceAuthorization([DRIVE_READONLY_SCOPE]);if(!auth?.ok)return {error:'Reconecte o Google Workspace em Configurações para autorizar leitura privada.'};
@@ -168,7 +168,10 @@ async function run({manual=false}={}){
   }finally{running=false}
 }
 
-document.addEventListener('rm:data-ready',()=>setTimeout(()=>void run(),900));
+document.addEventListener('rm:data-ready',()=>{setTimeout(()=>void run(),900);clearInterval(pollTimer);pollTimer=setInterval(()=>{if(!document.hidden&&navigator.onLine&&!runtime.locked)void run()},5*60*1000)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&navigator.onLine&&!runtime.locked)void run()});
+document.addEventListener('rm:sync-status',event=>{const before=syncConflict;syncConflict=event.detail?.status==='conflict';if(before&&!syncConflict)setTimeout(()=>void run(),700)});
+document.addEventListener('rm:workspace-auto-renew',event=>{if(event.detail?.status==='renewed')setTimeout(()=>void run(),700)});
 document.addEventListener('rm:google-workspace-authorized',()=>setTimeout(()=>void run(),600));
 document.addEventListener('rm:local-data-changed',event=>{if(String(event?.detail?.kind||'')==='private-record-import-v356')return;setTimeout(()=>void run(),500)});
 globalThis.__rmPrivateRecordImport={version:VERSION,run,status:()=>globalThis.__rmPrivateRecordImportStatus||null};
