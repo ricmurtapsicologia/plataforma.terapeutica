@@ -3,16 +3,21 @@ const arr=x=>Array.isArray(x)?x.filter(Boolean):[];
 const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
 const sourceId=a=>String(a?.gemini?.fileId||(a?.source?.type==='google-meet-gemini'?a.source.fileId:'')||'');
 const validDate=(d,t)=>/^\d{4}-\d{2}-\d{2}$/.test(d||'')&&/^\d{2}:\d{2}$/.test(t||'')&&Number.isFinite(Date.parse(d+'T'+t+':00-03:00'));
-export function transcriptEvidence(raw,title='',manual=false){
+export function transcriptEvidence(raw,title='',manual=false,professionalName=''){
   const text=String(raw||'');
-  const heading=/(?:^|\n)\s*(?:📖\s*)?(?:transcri[cç][aã]o(?:\s+da\s+reuni[aã]o)?|transcript)\s*:?\s*(?=\n|$)/i.exec(text);
+  // The current Gemini export includes a TOC header and a later dated transcript heading.
+  const headings=[...text.matchAll(/^(?:[ \t]*📖[ \t]*)?[ \t]*(?:transcri[cç][aã]o(?:[ \t]+da[ \t]+reuni[aã]o)?|transcript|reuni[aã]o[ \t]+em[^\n]{1,120}?[ \t]+[-–—][ \t]+transcri[cç][aã]o)[ \t]*:?[ \t]*$/gim)];
+  const heading=headings.at(-1);
   if(!heading)return {valid:false,reason:'Transcrição não localizada na fonte.'};
   const body=text.slice(heading.index+heading[0].length);
-  const labels=[...new Set([...body.matchAll(/^\s*([^\n:]{2,90}):\s*\S[^\n]*/gm)].map(m=>norm(m[1])).filter(s=>/[a-z]/.test(s)))];
+  const labels=[...new Set([...body.matchAll(/^[ \t]*([\p{L}][\p{L}\p{M} .'’_-]{1,89}):[ \t]*\S[^\n]*/gmu)].map(m=>norm(m[1])))];
   if(labels.length<2)return {valid:false,reason:'Transcrição sem dois interlocutores identificáveis.'};
+  const professional=norm(professionalName);
+  const hasProfessional=Boolean(professional&&labels.some(l=>l===professional||l.startsWith(professional+' ')||professional.startsWith(l+' ')&&l.includes(' ')));
   const context=norm(title+' '+text.slice(0,heading.index));
-  if(!manual&&!/(?:^|\s)t\s*[–—-]\s*\S|sessao clinica|sessao terapeutica|psicoterapia|paciente|terapeuta|atendimento psicologico/.test(context))return {valid:false,reason:'Contexto clínico não confirmado; requer revisão.'};
-  return {valid:true,body,labels};
+  if(!manual&&professional&&!hasProfessional)return {valid:false,reason:'Profissional não identificado na transcrição; requer revisão.'};
+  if(!manual&&!hasProfessional&&!/(?:^|\s)t\s*[–—-]\s*\S|sessao clinica|sessao terapeutica|psicoterapia|paciente|terapeuta|atendimento psicologico/.test(context))return {valid:false,reason:'Contexto clínico não confirmado; requer revisão.'};
+  return {valid:true,body,labels,summary:text.slice(0,heading.index),professionalLabel:labels.find(l=>professional&&(l===professional||l.startsWith(professional+' ')||professional.startsWith(l+' ')&&l.includes(' ')))||''};
 }
 export function evidenceRank(a){
   if(!a)return 0;

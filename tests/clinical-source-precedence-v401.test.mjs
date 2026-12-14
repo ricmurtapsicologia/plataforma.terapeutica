@@ -34,3 +34,11 @@ console.log('CLINICAL_SOURCE_PRECEDENCE_V401_PASS');
 assert.equal(evidenceRank(transitionAttendance(a,'',at)),0);
 assert.equal(evidenceRank({...a,status:'Realizada',attendanceStatus:'Presente',calendarImportedAt:at}),1);
 assert.equal(evidenceRank({...a,status:'Realizada',attendanceStatus:'Presente',calendarImportedAt:at,attendanceUpdatedAt:at}),2);
+
+const modern='Registros da reunião Transcrição \n\nResumo\nRelato sintético.\n\nReunião em 15 de jan. de 2026 às 19:01 BRT - Transcrição\n00:00:00\nProfissional Exemplo: Boa noite.\nPaciente Exemplo: Boa noite.\nA transcrição foi encerrada após 00:50:00';
+const parsed=transcriptEvidence(modern,'Reunião - Anotações do Gemini',false,'Profissional Exemplo');
+assert.equal(parsed.valid,true);
+assert.deepEqual(parsed.labels,['profissional exemplo','paciente exemplo']);
+assert.equal(parsed.summary.includes('Relato sintético'),true);
+assert.equal(parsed.summary.includes('Boa noite'),false);
+assert.equal(transcriptEvidence(modern,'Reunião - Anotações do Gemini',false,'Outro Profissional').valid,false);

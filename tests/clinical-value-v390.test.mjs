@@ -114,7 +114,9 @@ test('canonical manifest reaches runtime exactly once',()=>{
 });
 test('record persistence still protects final records',()=>{
  const source=fs.readFileSync('assets/js/record-persistence-v320.js','utf8');
- assert(source.includes("existing?.status==='Finalizado'")&&source.includes('bulkPutEncryptedAtomic'));
+ assert(source.includes('if(isValidatedRecord(existing))')&&source.includes('bulkPutEncryptedAtomic'));
+ const db=fs.readFileSync('assets/js/database.js','utf8');
+ assert(db.includes('protectValidatedWrite')&&db.includes('assertRecordWriteVersions')&&db.includes('Prontuário validado é imutável'));
 });
 
 const goodBackup={
