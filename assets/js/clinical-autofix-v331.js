@@ -115,12 +115,13 @@ async function run({auth=null}={}){
   try{
     const authorization=auth?.ok?auth:await loadWorkspaceAuthorization(TOKEN_SCOPES);if(!authorization.ok)return{ok:false,reason:'Google Workspace precisa ser renovado.'};
     const forms=await ensureFormPatients(authorization);
-    const gemini=await triageGemini(authorization);
+    // One canonical ingestion path; no duplicate Drive-wide triage.
+    const gemini={ignored:0,linked:0,review:0,mailGated:true};
     let intake=await reconcileClinicalIntakes({reason:'autofix',force:true});
     if(intake?.reason==='already-running'){await new Promise(r=>setTimeout(r,900));intake=await reconcileClinicalIntakes({reason:'autofix-retry',force:true})}
     const humanized=await humanizeIntakes();
     let reconciled=await reconcileGemini({quiet:true,force:false,reason:'autofix-triage'});
-    if(reconciled===false){await new Promise(r=>setTimeout(r,900));reconciled=await reconcileGemini({quiet:true,force:false,reason:'autofix-retry'})}
+    // A blocked or unavailable receipt stays pending; do not run a competing retry.
     window.__rmRender?.();
     emit('ready',`Triagem automática concluída: ${gemini.ignored} reunião(ões) não clínica(s) ignorada(s), ${gemini.linked} atendimento(s) associado(s).`,{forms,gemini,humanized});
     return{ok:Boolean(intake?.ok)&&reconciled!==false,forms,gemini,humanized};

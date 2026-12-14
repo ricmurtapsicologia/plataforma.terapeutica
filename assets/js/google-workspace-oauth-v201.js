@@ -1,7 +1,7 @@
 import {runtime} from './state.js';
 import {encryptJson} from './crypto.js';
 import {toast} from './ui.js';
-import {WORKSPACE_FULL_SCOPES} from './google-workspace-token-v260.js';
+import {WORKSPACE_FULL_SCOPES,WORKSPACE_REQUIRED_SCOPES,GMAIL_SEND_SCOPE} from './google-workspace-token-v260.js';
 
 const CLIENT_STORAGE='rm.google.calendar.clientId';
 const TOKEN_STORAGE='rm.google.calendar.token.v1';
@@ -9,8 +9,8 @@ const STATE_STORAGE='rm.google.workspace.oauth.state.v200';
 const PENDING_STORAGE='rm.google.workspace.oauth.pending.v200';
 const RESULT_STORAGE='rm.google.workspace.oauth.result.v200';
 const REDIRECT_URI='https://ricmurtapsicologia.github.io/plataforma.terapeutica/';
-const REQUIRED_SCOPES=[...WORKSPACE_FULL_SCOPES];
-const SCOPE=REQUIRED_SCOPES.join(' ');
+const REQUIRED_SCOPES=[...WORKSPACE_REQUIRED_SCOPES,GMAIL_SEND_SCOPE];
+const SCOPE=WORKSPACE_FULL_SCOPES.join(' ');
 let importing=false;
 
 function secureRandom(){const bytes=new Uint8Array(24);crypto.getRandomValues(bytes);return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')}
@@ -65,7 +65,7 @@ async function persistPending(){
     const encrypted=await encryptJson(runtime.key,{token:pending.token,expiresAt:Number(pending.expiresAt),scope:pending.scope||SCOPE},'google-calendar-token');
     localStorage.setItem(TOKEN_STORAGE,JSON.stringify(encrypted));
     sessionStorage.removeItem(PENDING_STORAGE);sessionStorage.removeItem(RESULT_STORAGE);
-    document.dispatchEvent(new CustomEvent('rm:google-workspace-authorized',{detail:{scopes:REQUIRED_SCOPES}}));
+    document.dispatchEvent(new CustomEvent('rm:google-workspace-authorized',{detail:{scopes:String(pending.scope||SCOPE).split(/\s+/)}}));
     return true;
   }finally{importing=false}
 }

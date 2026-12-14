@@ -19,8 +19,9 @@ export function evidenceRank(a){
   if(a?.gemini?.attendanceVerified===true&&sourceId(a))return 3;
   if(a.status==='Cancelada'||['Faltou','Desmarcou'].includes(a.attendanceStatus))return 0;
   if(a.attendanceUpdatedAt&&['Presente','Compareceu'].includes(a.attendanceStatus))return 2;
-  if(a.sessionEndedAt||a.clinicalSessionState==='Encerrada'||a.attendanceEvidence==='platform')return 2;
-  if(a.source?.type==='google-calendar'||(a.calendarImportedAt&&!a.attendanceUpdatedAt))return 1;
+  if(a.sessionEndedAt||a.clinicalSessionState==='Encerrada')return 2;
+  if(a.attendanceEvidence==='platform'&&['Presente','Compareceu'].includes(a.attendanceStatus))return 2;
+  if(a.attendanceEvidence==='calendar'||a.source?.type==='google-calendar'||(a.calendarImportedAt&&!a.attendanceUpdatedAt&&!a.source?.type))return 1;
   if(a.status==='Realizada'||['Presente','Compareceu'].includes(a.attendanceStatus))return 2;
   return a.calendarEventId?1:0;
 }

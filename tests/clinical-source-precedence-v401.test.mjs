@@ -30,3 +30,7 @@ assert.equal(resolveTranscriptAppointment(entry,[],[{id:'r',patientId:'other',so
 assert.equal(resolveTranscriptAppointment(entry,[{...a,gemini:{fileId:'other'}}],[]).review!==undefined,true);
 assert.equal(applyTranscriptAttendance(null,entry,at).id,'gmappt_test-file');
 console.log('CLINICAL_SOURCE_PRECEDENCE_V401_PASS');
+
+assert.equal(evidenceRank(transitionAttendance(a,'',at)),0);
+assert.equal(evidenceRank({...a,status:'Realizada',attendanceStatus:'Presente',calendarImportedAt:at}),1);
+assert.equal(evidenceRank({...a,status:'Realizada',attendanceStatus:'Presente',calendarImportedAt:at,attendanceUpdatedAt:at}),2);
