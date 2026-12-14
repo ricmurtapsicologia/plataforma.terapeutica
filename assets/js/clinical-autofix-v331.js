@@ -86,7 +86,7 @@ async function triageGemini(auth){
   const patients=candidatePatients();catalog.aliases=learnAliasesFromDocuments({raws:fetched.map(x=>x.raw),patients,professionalName:preferences.professionalName,existingAliases:catalog.aliases||{}});
   let linked=0,ignored=0,review=0;
   for(const item of fetched){
-    const meeting=meetingInfo(item.file),scheduled=appointmentMatch(meeting),identified=scheduled||strongIdentity(item.raw,patients,catalog.aliases||{});
+    const meeting=meetingInfo(item.file),identified=strongIdentity(item.raw,patients,catalog.verifiedAliases||{});
     if(identified){
       if(['Inativo','Encerrado','Arquivado'].includes(identified.status||'')){
         delete catalog.manualLinks?.[item.file.id];
@@ -95,7 +95,7 @@ async function triageGemini(auth){
       }
       catalog.manualLinks={...(catalog.manualLinks||{}),[item.file.id]:identified.id};
       const professional=normalizeIdentity(preferences.professionalName),labels=participantLabels(item.raw).filter(x=>x&&x!==professional);
-      if(labels.length===1)catalog.aliases={...(catalog.aliases||{}),[labels[0]]:identified.id};
+      // Automatic triage must not create verified aliases or infer identity from Calendar.
       upsertCatalog(catalog,{fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||'',modifiedTime:item.file.modifiedTime||'',meetingDate:meeting?.date||'',meetingTime:meeting?.time||'',rawTime:meeting?.rawTime||'',status:'review',reason:'Atendimento clínico identificado automaticamente; associação preparada.',version:'3.7.6'});
       linked++;continue;
     }

@@ -1,0 +1,64 @@
+// Pure clinical evidence policy. No patient data or external writes.
+const arr=x=>Array.isArray(x)?x.filter(Boolean):[];
+const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+const sourceId=a=>String(a?.gemini?.fileId||(a?.source?.type==='google-meet-gemini'?a.source.fileId:'')||'');
+const validDate=(d,t)=>/^\d{4}-\d{2}-\d{2}$/.test(d||'')&&/^\d{2}:\d{2}$/.test(t||'')&&Number.isFinite(Date.parse(d+'T'+t+':00-03:00'));
+export function transcriptEvidence(raw,title='',manual=false){
+  const text=String(raw||'');
+  const heading=/(?:^|\n)\s*(?:📖\s*)?(?:transcri[cç][aã]o(?:\s+da\s+reuni[aã]o)?|transcript)\s*:?\s*(?=\n|$)/i.exec(text);
+  if(!heading)return {valid:false,reason:'Transcrição não localizada na fonte.'};
+  const body=text.slice(heading.index+heading[0].length);
+  const labels=[...new Set([...body.matchAll(/^\s*([^\n:]{2,90}):\s*\S[^\n]*/gm)].map(m=>norm(m[1])).filter(s=>/[a-z]/.test(s)))];
+  if(labels.length<2)return {valid:false,reason:'Transcrição sem dois interlocutores identificáveis.'};
+  const context=norm(title+' '+text.slice(0,heading.index));
+  if(!manual&&!/(?:^|\s)t\s*[–—-]\s*\S|sessao clinica|sessao terapeutica|psicoterapia|paciente|terapeuta|atendimento psicologico/.test(context))return {valid:false,reason:'Contexto clínico não confirmado; requer revisão.'};
+  return {valid:true,body,labels};
+}
+export function evidenceRank(a){
+  if(!a)return 0;
+  if(a?.gemini?.attendanceVerified===true&&sourceId(a))return 3;
+  if(a.status==='Cancelada'||['Faltou','Desmarcou'].includes(a.attendanceStatus))return 0;
+  if(a.attendanceUpdatedAt&&['Presente','Compareceu'].includes(a.attendanceStatus))return 2;
+  if(a.sessionEndedAt||a.clinicalSessionState==='Encerrada'||a.attendanceEvidence==='platform')return 2;
+  if(a.source?.type==='google-calendar'||(a.calendarImportedAt&&!a.attendanceUpdatedAt))return 1;
+  if(a.status==='Realizada'||['Presente','Compareceu'].includes(a.attendanceStatus))return 2;
+  return a.calendarEventId?1:0;
+}
+export function strictRecordMatch(r,a){
+  if(!r?.patientId||r.patientId!==a?.patientId)return false;
+  const sid=a?.clinicalSessionId||a?.id;
+  if(r.appointmentId&&r.appointmentId!==a.id)return false;
+  if(r.clinicalSessionId&&r.clinicalSessionId!==sid)return false;
+  return Boolean((r.appointmentId&&r.appointmentId===a.id)||(r.clinicalSessionId&&r.clinicalSessionId===sid));
+}
+export function resolveTranscriptAppointment(entry,appointments,records){
+  const {patientId,fileId,meetingDate:date}=entry||{};
+  const time=entry?.rawTime||entry?.meetingTime;
+  if(!patientId||!fileId||!validDate(date,time))return {review:'Identidade, fonte ou horário inválido.'};
+  const all=arr(appointments),rs=arr(records);
+  const bySource=rs.filter(r=>r.source?.fileId===fileId||r.id==='gmrec_'+fileId);
+  if(bySource.length>1||bySource.some(r=>r.patientId!==patientId||r.date!==date))return {review:'Fonte já vinculada a registro divergente.'};
+  const direct=all.filter(a=>sourceId(a)===fileId||a.id==='gmappt_'+fileId||bySource.some(r=>r.appointmentId===a.id||r.clinicalSessionId===(a.clinicalSessionId||a.id)));
+  if(direct.length>1||direct.some(a=>a.patientId!==patientId||a.date!==date||(sourceId(a)&&sourceId(a)!==fileId)))return {review:'Vínculo canônico da fonte divergente.'};
+  if(direct.length===1)return {appointment:direct[0]};
+  if(bySource.some(r=>r.appointmentId||r.clinicalSessionId))return {review:'Registro existente sem sessão canônica localizada.'};
+  const stamp=Date.parse(date+'T'+time+':00-03:00');
+  const near=all.filter(a=>a.patientId===patientId&&a.date===date&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-stamp)<=45*60000);
+  const exact=near.filter(a=>a.time===time);
+  const candidates=exact.length?exact:near;
+  if(candidates.length>1)return {review:'Mais de uma sessão compatível; associação manual necessária.'};
+  if(candidates.length===1){
+    if(sourceId(candidates[0])&&sourceId(candidates[0])!==fileId)return {review:'Sessão próxima já possui outra fonte Gemini.'};
+    return {appointment:candidates[0]};
+  }
+  if(bySource.length)return {review:'Prontuário de origem sem sessão vinculada; revisão necessária.'};
+  return {create:true};
+}
+export function applyTranscriptAttendance(a,entry,at){
+  const fileId=entry.fileId,time=entry.rawTime||entry.meetingTime;
+  if(a?.gemini?.attendanceVerified===true&&sourceId(a)===fileId&&a.status==='Realizada'&&a.attendanceStatus==='Presente')return a;
+  const previous=a?{status:a.status||'',attendanceStatus:a.attendanceStatus||'',evidenceRank:evidenceRank(a)}:null;
+  const id=a?.id||'gmappt_'+fileId;
+  return {...(a||{id,patientId:entry.patientId,date:entry.meetingDate,time,modality:'On-line',createdAt:at,clinicalSessionId:id}),status:'Realizada',attendanceStatus:'Presente',attendanceEvidence:'gemini',geminiExpected:true,gemini:{...(a?.gemini||{}),fileId,attendanceVerified:true,attendanceVerifiedAt:at,sourceDate:entry.meetingDate,sourceTime:time,previousAttendance:previous},updatedAt:at};
+}
+export function calendarCanMove(a){return evidenceRank(a)<2&&!a?.sessionStartedAt&&!a?.sessionEndedAt;}
