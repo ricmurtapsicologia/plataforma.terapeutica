@@ -12,11 +12,17 @@
   <link rel="icon" href="assets/images/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/images/brand-banner.png" as="image" fetchpriority="high">
   <link rel="stylesheet" href="assets/css/app.css?v=3.9.3">
+  <!-- Fetch the locked-screen module graph in parallel; clinical modules remain gated by authentication. -->
+  <link rel="modulepreload" href="assets/js/main-v250.js?v=3.9.3&amp;rev=clinical-source-precedence-v402">
+  <link rel="modulepreload" href="assets/js/bootstrap-v240.js?v=3.9.3&amp;rev=clinical-source-precedence-v402">
+  <link rel="modulepreload" href="assets/js/legacy-sw-cleanup-v240.js?v=3.9.3">
+  <link rel="modulepreload" href="assets/js/state.js">
+  <link rel="modulepreload" href="assets/js/version.js">
   <title>Richelmy Murta — Clínica</title>
 </head>
 <body class="rm-booting">
   <a class="skip-link" href="#app">Ir para o conteúdo principal</a>
-  <div id="app" tabindex="-1"><main class="vault"><section class="vault-panel"><div class="vault-card" id="rm-boot-fallback"><div class="brand-mini"><img class="brand-symbol" src="assets/images/brand-symbol.svg" alt=""><div class="brand-copy"><strong>Plataforma Clínica</strong><span>Inicializando ambiente seguro…</span></div></div><p class="muted mt-24">Carregando cofre, interface e integrações. Se esta mensagem permanecer, recarregue a página.</p></div></section></main></div>
+  <div id="app" tabindex="-1"><main class="vault"><section class="vault-panel"><div class="vault-card" id="rm-boot-fallback"><div class="brand-mini"><img class="brand-symbol" src="assets/images/brand-symbol.svg" alt="" width="44" height="44"><div class="brand-copy"><strong>Plataforma Clínica</strong><span>Inicializando ambiente seguro…</span></div></div><p class="muted mt-24">Carregando cofre, interface e integrações. Se esta mensagem permanecer, recarregue a página.</p></div></section></main></div>
   <div id="modal-root"></div>
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   <input id="file-input" type="file" hidden>
