@@ -59,6 +59,7 @@ check('status and agenda cards preserve DOM nodes when unchanged',()=>{
 });
 check('unified patient nav avoids destructive unchanged rerender',()=>{
  const s=fs.readFileSync('assets/js/patient-workspace-v320.js','utf8');
- assert(s.includes('nav.__rmPatientNavMarkup!==markup'));
+ assert(s.includes('nav.innerHTML!==markup&&nav.__rmMarkup!==markup'));
+ assert(s.includes('nav.innerHTML=markup;nav.__rmMarkup=markup'));
 });
 console.log('UI_STABILITY_V392_PASS '+passed+' checks');
