@@ -126,6 +126,6 @@ async function run(){
   }finally{running=false}
 }
 
-document.addEventListener('rm:data-ready',()=>setTimeout(()=>void run(),350));
-document.addEventListener('rm:google-workspace-authorized',()=>setTimeout(()=>void run(),250));
+// Historical private patch requires an explicit professional recovery action.
+
 globalThis.__rmPrivateCreateMissing={version:VERSION,run,status:()=>globalThis.__rmPrivateCreateMissingStatus||null};

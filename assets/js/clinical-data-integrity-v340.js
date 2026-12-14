@@ -76,6 +76,7 @@ async function ensureMissingRecordPlaceholders(){
   const rows=[];
   for(const a of arr(data.appointments).filter(appointmentIsPerformed)){
     if(recordsForAppointment(a).length)continue;
+    if(arr(data.records).some(r=>r.patientId===a.patientId&&r.date===a.date&&!r.appointmentId&&!r.clinicalSessionId&&!placeholderRecord(r)&&(!r.time||r.time===a.time)))continue; // unresolved historical record, never duplicate automatically
     rows.push({id:`missing_record_${a.id}`,patientId:a.patientId,appointmentId:a.id,clinicalSessionId:a.clinicalSessionId||a.id,title:'Evolução de sessão — registro pendente',date:a.date,time:a.time||'',status:'Rascunho',recordState:'AUSENTE_EDITAVEL',text:'Não há prontuário.',followup:'',requiresReview:true,editable:true,source:{type:'missing-record-placeholder',fileId:`missing:${a.id}`,appointmentId:a.id},createdAt:nowISO(),updatedAt:nowISO()})
   }
   if(rows.length){await bulkPutEncryptedAtomic([{storeName:'records',values:rows}],runtime.key,{verify:true});for(const row of rows){const i=arr(data.records).findIndex(r=>r?.id===row.id);if(i>=0)data.records[i]=row;else data.records.push(row)}await addActivity('Prontuários ausentes materializados como rascunho editável',{entity:'records',count:rows.length})}return rows.length

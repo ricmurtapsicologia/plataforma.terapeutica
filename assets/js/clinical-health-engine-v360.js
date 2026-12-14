@@ -1,3 +1,4 @@
+import {strictRecordMatch} from './clinical-source-precedence-v401.mjs';
 import {APP_VERSION,STORE_NAMES,data,runtime,nowISO,todayISO} from './state.js';
 import {verifyActivityChain} from './audit.js';
 import {backupStatus} from './backup.js';
@@ -12,7 +13,7 @@ const arr=v=>Array.isArray(v)?v.filter(Boolean):[];
 let running=false,lastReport=null,timer=null;
 
 function issue(code,severity,problem,evidence='',repair='',result=''){return{code,severity,problem,evidence,repair,result}}
-function recordsFor(a){return arr(data.records).filter(r=>r?.patientId===a?.patientId&&(r?.appointmentId===a?.id||(a?.clinicalSessionId&&r?.clinicalSessionId===a.clinicalSessionId)||(r?.date===a?.date&&(!r?.time||!a?.time||r.time===a.time))))}
+function recordsFor(a){return arr(data.records).filter(r=>strictRecordMatch(r,a))}
 function placeholder(r){return r?.source?.type==='missing-record-placeholder'||String(r?.text||'').trim()==='Não há prontuário.'}
 function patientById(id){return arr(data.patients).find(p=>p?.id===id)||null}
 function duplicateGroups(){const m=new Map();for(const p of arr(data.patients).filter(p=>p?.status!=='Profissional')){const k=normalizeIdentity(p?.name||p?.preferredName||'');if(!k)continue;if(!m.has(k))m.set(k,[]);m.get(k).push(p)}return[...m.values()].filter(x=>x.length>1)}
