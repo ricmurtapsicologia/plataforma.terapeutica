@@ -1,12 +1,11 @@
-import {evidenceRank} from './clinical-source-precedence-v401.mjs';
 const arr=value=>Array.isArray(value)?value.filter(Boolean):[];
 
 export function cancelled(appointment){
-  return evidenceRank(appointment)!==3&&(appointment?.status==='Cancelada'||appointment?.attendanceStatus==='Desmarcou');
+  return appointment?.status==='Cancelada'||appointment?.attendanceStatus==='Desmarcou';
 }
 
 export function completed(appointment){
-  return evidenceRank(appointment)>=2;
+  return Boolean(appointment?.sessionEndedAt)||appointment?.clinicalSessionState==='Encerrada'||appointment?.status==='Realizada'||['Presente','Compareceu'].includes(appointment?.attendanceStatus);
 }
 
 export function sessionPhase(appointment){

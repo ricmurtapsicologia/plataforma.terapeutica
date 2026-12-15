@@ -1,4 +1,3 @@
-import {strictRecordMatch} from './clinical-source-precedence-v401.mjs';
 const arr=value=>Array.isArray(value)?value.filter(Boolean):[];
 
 export const TODAY_TEST_CLEANUP_DATE='2026-09-02';
@@ -13,7 +12,12 @@ export function isPlaceholderRecord(record){
   return record?.source?.type==='missing-record-placeholder'||String(record?.id||'').startsWith('missing_record_');
 }
 
-export function recordMatchesAppointment(record,appointment){return strictRecordMatch(record,appointment);}
+export function recordMatchesAppointment(record,appointment){
+  if(!record||!appointment||record?.patientId!==appointment?.patientId)return false;
+  if(record?.appointmentId===appointment?.id)return true;
+  if(appointment?.clinicalSessionId&&record?.clinicalSessionId===appointment.clinicalSessionId)return true;
+  return record?.date===appointment?.date&&(!record?.time||!appointment?.time||record.time===appointment.time);
+}
 
 export function isSubstantiveRecord(record){
   if(!record||isPlaceholderRecord(record))return false;

@@ -4,8 +4,7 @@ export const ATTENDANCE_VALUES=['','Presente','Faltou','Desmarcou'];
 export function transitionAttendance(appointment,value,now=new Date().toISOString()){
   if(!appointment?.id)throw new Error('Sessão inválida.');
   if(!ATTENDANCE_VALUES.includes(value))throw new Error('Estado de presença inválido.');
-  if(appointment?.gemini?.attendanceVerified===true&&appointment?.gemini?.fileId&&value!=='Presente')throw new Error('Transcrição Gemini confirma a sessão. Revise a fonte antes de alterar a presença.');
-  const next={...appointment,attendanceStatus:value,attendanceUpdatedAt:now,attendanceEvidence:appointment?.gemini?.attendanceVerified===true?'gemini':'platform',updatedAt:now};
+  const next={...appointment,attendanceStatus:value,attendanceUpdatedAt:now,updatedAt:now};
   if(value==='Presente')next.status='Realizada';
   else if(value==='Desmarcou')next.status='Cancelada';
   else if(value==='Faltou'&&next.status==='Cancelada')next.status='Confirmada';

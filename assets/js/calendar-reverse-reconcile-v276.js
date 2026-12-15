@@ -1,4 +1,3 @@
-import {calendarCanMove} from './clinical-source-precedence-v401.mjs';
 import {data,runtime,uid,nowISO} from './state.js';
 import {bulkPutEncrypted} from './database.js';
 import {decryptJson} from './crypto.js';
@@ -94,11 +93,9 @@ function applyCalendarSlot(appointment,eventId,parts){
     appointment.calendarImportedAt=nowISO();
     changed=true;
   }
-  if(calendarCanMove(appointment)){
-    if(appointment.date!==parts.date){appointment.date=parts.date;changed=true}
-    if(appointment.time!==parts.time){appointment.time=parts.time;changed=true}
-    if(Number(appointment.duration||50)!==Number(parts.duration)){appointment.duration=parts.duration;changed=true}
-  }
+  if(appointment.date!==parts.date){appointment.date=parts.date;changed=true}
+  if(appointment.time!==parts.time){appointment.time=parts.time;changed=true}
+  if(Number(appointment.duration||50)!==Number(parts.duration)){appointment.duration=parts.duration;changed=true}
   if(changed){
     appointment.calendarReconciledAt=nowISO();
     appointment.updatedAt=nowISO();
@@ -135,7 +132,7 @@ async function reconcileCalendarDates({force=false}={}){
       // move performed from ChatGPT updates the same encrypted appointment.
       const stable=stableLinkedAppointment(event);
       if(stable){
-        if(stable.patientId!==patient.id||stable.status==='Cancelada'||stable.attendanceStatus==='Desmarcou')continue;
+        if(stable.status==='Cancelada'||stable.attendanceStatus==='Desmarcou')continue;
         if(applyCalendarSlot(stable,event.id,parts)){
           changes.push(stable);
           rescheduled+=1;
@@ -143,9 +140,7 @@ async function reconcileCalendarDates({force=false}={}){
         continue;
       }
 
-      const sameSlot=arr(data.appointments).filter(a=>a?.patientId===patient.id&&a?.date===parts.date&&a?.time===parts.time&&a?.status!=='Cancelada'&&(!a.calendarEventId||a.calendarEventId===event.id));
-      if(sameSlot.length>1)continue;
-      const existing=sameSlot[0];
+      const existing=arr(data.appointments).find(a=>a?.patientId===patient.id&&a?.date===parts.date&&a?.status!=='Cancelada');
       if(existing){
         if(applyCalendarSlot(existing,event.id,parts)){
           changes.push(existing);
@@ -156,7 +151,8 @@ async function reconcileCalendarDates({force=false}={}){
 
       // A calendar slot alone does not prove attendance. Never import future or inactive scheduling as a completed encounter.
       if(new Date(parts.date+'T'+parts.time+':00')>=new Date()||['Inativo','Encerrado','Arquivado'].includes(patient.status))continue;
-      // Calendar metadata is not proof of attendance.
+      const proof=normalized(event?.description||'').includes('sessao realizada');
+      if(!proof)continue;
       const timestamp=nowISO();
       const appointment={
         id:uid('appt'),
@@ -164,10 +160,8 @@ async function reconcileCalendarDates({force=false}={}){
         date:parts.date,
         time:parts.time,
         duration:parts.duration,
-        status:'Agendada',
-        attendanceStatus:'',
-        source:{type:'google-calendar'},
-        attendanceEvidence:'calendar',
+        status:'Realizada',
+        attendanceStatus:'Presente',
         modality:'On-line',
         calendarEventId:String(event.id),
         calendarImportedAt:timestamp,

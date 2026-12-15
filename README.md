@@ -1,10 +1,10 @@
-# Plataforma Clínica Richelmy Murta — v3.9.3
+# Plataforma Clínica Richelmy Murta — v3.9.2
 
 Aplicação clínica local-first publicada como código estático em GitHub Pages. O repositório público contém somente código e assets da aplicação; dados clínicos novos não são persistidos no GitHub.
 
 ## Fonte canônica de versão
 
-A versão funcional da aplicação é definida em `assets/js/version.js`. `index.html`, entrypoint, documentação e testes devem permanecer coerentes com essa fonte. O build `3.9.3-main-v250` está vigente. O piloto de valor clínico permanece desativado até confirmação do backup, restauração isolada e sincronização entre dispositivos.
+A versão funcional da aplicação é definida em `assets/js/version.js`. `index.html`, entrypoint, documentação e testes devem permanecer coerentes com essa fonte. O build `3.9.2-main-v250` está vigente. O piloto de valor clínico permanece desativado até confirmação do backup, restauração isolada e sincronização entre dispositivos.
 
 ## Arquitetura vigente
 
@@ -94,7 +94,7 @@ revisão profissional obrigatória
 registro final no cofre clínico
 ```
 
-A realização clínica segue a prioridade: transcrição clínica válida do Gemini, presença/encerramento na plataforma, Calendar apenas como agenda. O recebimento autenticado do e-mail Gemini autoriza o processamento automático; a busca histórica no Drive exige comando manual. A leitura do Gmail é opcional para outras funções e exige autorização do usuário. A saída automática do Gemini é fonte RAW e pode conter erros. IA pode preparar draft, mas não finaliza prontuário sem revisão profissional. O runtime canônico de conciliação é `assets/js/clinical-reconcile-v270.js`.
+A saída automática do Gemini é fonte RAW e pode conter erros. IA pode preparar draft, mas não finaliza prontuário sem revisão profissional. O runtime canônico de conciliação é `assets/js/clinical-reconcile-v270.js`.
 
 ## WhatsApp / Secretary Core
 
@@ -110,7 +110,7 @@ O envio automático de confirmação T−6h cruza a fronteira do navegador e uti
 
 ## UX operacional
 
-A navegação do workspace do paciente prioriza sete áreas recorrentes — Visão geral, Sessões, Atendimento, Prontuário, Plano, Financeiro e Documentos — com subseções agrupadas. Nenhuma função clínica é removida; a mudança reduz carga cognitiva no desktop e no celular.
+A navegação do workspace do paciente prioriza seis áreas recorrentes — Visão geral, Sessões, Atendimento, Prontuário, Plano e Financeiro — e preserva áreas menos frequentes em `Mais`. Nenhuma função clínica é removida; a mudança reduz carga cognitiva no desktop e no celular.
 
 ## Reativação de paciente inativo
 
@@ -120,7 +120,7 @@ A confirmação grava o status **Ativo** no cofre local cifrado com verificaçã
 
 ## Entrypoints atuais
 
-- `index.html` — build `3.9.3-main-v250`;
+- `index.html` — build `3.9.2-main-v250`;
 - `assets/js/main-v250.js` — entrypoint principal;
 - `assets/js/bootstrap-v240.js` — boot/login e carregamento do SyncManager atual;
 - `assets/js/secure-sync-v260.js` — sincronização privada;

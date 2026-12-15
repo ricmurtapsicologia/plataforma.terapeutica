@@ -1,9 +1,8 @@
-import {strictRecordMatch} from '../clinical-source-precedence-v401.mjs';
 import {data,selectedPatient,todayISO} from '../state.js';
 import {empty,esc,fmtDate,badge} from '../ui.js';
 const arr=v=>Array.isArray(v)?v.filter(Boolean):[];
 function sessionId(a){return a?.clinicalSessionId||a?.id||''}
-function recordForAppointment(patientId,a){const sid=sessionId(a);return arr(data.records).filter(r=>r?.patientId===patientId&&strictRecordMatch(r,a)).sort((x,y)=>String(y.updatedAt||y.createdAt||'').localeCompare(String(x.updatedAt||x.createdAt||'')))[0]||null}
+function recordForAppointment(patientId,a){const sid=sessionId(a);return arr(data.records).filter(r=>r?.patientId===patientId&&(r?.appointmentId===a?.id||r?.clinicalSessionId===sid||(r?.date===a?.date&&(!r?.time||!a?.time||r.time===a.time)))).sort((x,y)=>String(y.updatedAt||y.createdAt||'').localeCompare(String(x.updatedAt||x.createdAt||'')))[0]||null}
 function currentAppointment(patientId){const today=todayISO();return arr(data.appointments).filter(a=>a?.patientId===patientId&&a?.date&&a.date<=today&&a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou').sort((a,b)=>`${b.date}${b.time||''}`.localeCompare(`${a.date}${a.time||''}`))[0]||null}
 function planFor(patientId){return arr(data.notes).find(n=>n?.patientId===patientId&&n?.kind==='therapeuticActionPlan')?.plan||null}
 function bullets(values=[]){return arr(values).slice(0,5).map(v=>`<li>${esc(v)}</li>`).join('')}

@@ -1,4 +1,3 @@
-import {strictRecordMatch} from './clinical-source-precedence-v401.mjs';
 import {data,runtime,nowISO} from './state.js';
 import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.js';
 import {addActivity} from './audit.js';
@@ -22,7 +21,7 @@ function substantiveCount(patientId){return SUBSTANTIVE_STORES.reduce((sum,store
 function completeness(patient){return['code','cpf','email','phone','preferredName','occupation','summary'].reduce((n,key)=>n+(String(patient?.[key]||'').trim()?1:0),0)+linkedCount(patient?.id)*4}
 function mergeFields(primary,secondary){const next={...primary};for(const[key,value]of Object.entries(secondary||{})){if(['id','createdAt','updatedAt'].includes(key))continue;if((next[key]===undefined||next[key]===null||next[key]===''||(Array.isArray(next[key])&&!next[key].length))&&value!==undefined&&value!==null&&value!=='')next[key]=value}next.updatedAt=nowISO();next.mergedDuplicateAt=nowISO();return next}
 function placeholderRecord(record){return record?.source?.type==='missing-record-placeholder'||String(record?.id||'').startsWith('missing_record_')||String(record?.text||'').trim()==='Não há prontuário.'}
-function recordMatchesAppointment(record,a){return strictRecordMatch(record,a)}
+function recordMatchesAppointment(record,a){if(record?.patientId!==a?.patientId)return false;if(record?.appointmentId===a?.id)return true;if(a?.clinicalSessionId&&record?.clinicalSessionId===a.clinicalSessionId)return true;return record?.date===a?.date&&(!record?.time||!a?.time||record.time===a.time)}
 function recordsForAppointment(a){return arr(data.records).filter(r=>recordMatchesAppointment(r,a)).sort((x,y)=>String(y.updatedAt||y.createdAt||'').localeCompare(String(x.updatedAt||x.createdAt||'')))}
 
 async function ensureCheckpoint(){
@@ -76,7 +75,6 @@ async function ensureMissingRecordPlaceholders(){
   const rows=[];
   for(const a of arr(data.appointments).filter(appointmentIsPerformed)){
     if(recordsForAppointment(a).length)continue;
-    if(arr(data.records).some(r=>r.patientId===a.patientId&&r.date===a.date&&!r.appointmentId&&!r.clinicalSessionId&&!placeholderRecord(r)&&(!r.time||r.time===a.time)))continue; // unresolved historical record, never duplicate automatically
     rows.push({id:`missing_record_${a.id}`,patientId:a.patientId,appointmentId:a.id,clinicalSessionId:a.clinicalSessionId||a.id,title:'Evolução de sessão — registro pendente',date:a.date,time:a.time||'',status:'Rascunho',recordState:'AUSENTE_EDITAVEL',text:'Não há prontuário.',followup:'',requiresReview:true,editable:true,source:{type:'missing-record-placeholder',fileId:`missing:${a.id}`,appointmentId:a.id},createdAt:nowISO(),updatedAt:nowISO()})
   }
   if(rows.length){await bulkPutEncryptedAtomic([{storeName:'records',values:rows}],runtime.key,{verify:true});for(const row of rows){const i=arr(data.records).findIndex(r=>r?.id===row.id);if(i>=0)data.records[i]=row;else data.records.push(row)}await addActivity('Prontuários ausentes materializados como rascunho editável',{entity:'records',count:rows.length})}return rows.length

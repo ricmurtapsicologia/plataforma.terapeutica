@@ -3,13 +3,9 @@ import {encryptJson,decryptJson} from './crypto.js';
 import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.js';
 import {toast,esc,modal,closeModal} from './ui.js';
 import {normalizeIdentity,participantLabels,learnAliasesFromDocuments,identifyPatientFromDocument} from './gemini-identity-v270.mjs';
-import {transcriptEvidence,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,transcriptSeconds,groupTranscriptFragments} from './clinical-source-precedence-v401.mjs';
-import {isPlaceholderRecord,isSubstantiveRecord} from './clinical-documentation-policy-v374.mjs';
-import {GMAIL_READ_SCOPE} from './google-workspace-token-v260.js';
-import {collectReceipts} from './gemini-mail-receipt-v402.mjs';
 
 const VERSION='2.7.0';
-const IDENTITY_RULE_VERSION='4.1-source-fragments';
+const IDENTITY_RULE_VERSION='3.1-strict';
 const TOKEN_STORAGE='rm.google.calendar.token.v1';
 const CATALOG_STORAGE='rm.google.clinical.reconcile.v230';
 const CATALOG_AAD='google-clinical-reconcile-v230';
@@ -27,15 +23,9 @@ let catalog=emptyCatalog();
 const arr=value=>Array.isArray(value)?value.filter(Boolean):[];
 const pad=n=>String(n).padStart(2,'0');
 const clone=value=>globalThis.structuredClone?structuredClone(value):JSON.parse(JSON.stringify(value));
-const activePatients=()=>arr(data.patients).filter(patient=>patient?.id&&patient?.status!=='Profissional'&&!patient?.syntheticCandidate&&!patient?.synthetic&&normalizeIdentity(patient?.name)!==normalizeIdentity(preferences.professionalName));
+const activePatients=()=>arr(data.patients).filter(patient=>!['Encerrado','Arquivado'].includes(patient?.status||'')&&normalizeIdentity(patient?.name)!==normalizeIdentity(preferences.professionalName));
 const patientById=id=>arr(data.patients).find(patient=>patient?.id===id)||null;
-const recordByFileId=id=>{
-  const item=itemById(id);if(!item?.patientId)return null;
-  const appointment=arr(data.appointments).find(a=>a.id===item.appointmentId&&a.patientId===item.patientId);
-  return arr(data.records).find(r=>r.patientId===item.patientId&&isSubstantiveRecord(r)&&
-    (r.source?.fileId===id||arr(r.source?.fileIds).includes(id)||r.id==='gmrec_'+id||
-      (appointment&&strictRecordMatch(r,appointment))))||null;
-};
+const recordByFileId=id=>arr(data.records).find(record=>record?.source?.fileId===id||record?.id===`gmrec_${id}`)||null;
 const tokenValid=()=>Boolean(token&&expiresAt>Date.now()+60000&&tokenScope.split(/\s+/).includes(DRIVE_SCOPE));
 
 function emptyCatalog(){return{version:7,identityRuleVersion:'',lastScanAt:'',lastError:'',filesSeen:0,aliases:{},manualLinks:{},items:[]}}
@@ -54,73 +44,42 @@ function upsertItem(item){const index=arr(catalog.items).findIndex(current=>curr
 
 async function gfetch(url){if(!tokenValid())throw new Error('Renove o Google Workspace para permitir leitura do Drive.');const response=await fetch(url,{headers:{Authorization:`Bearer ${token}`}});if(response.status===401)throw new Error('A autorização do Google Workspace expirou.');if(response.status===403)throw new Error('A conexão Google não possui permissão de leitura do Drive.');return response}
 async function listDocs(){const output=[];let pageToken='';do{const url=new URL('https://www.googleapis.com/drive/v3/files');url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and createdTime >= '${BACKFILL_ISO}' and name contains 'Gemini'`);url.searchParams.set('pageSize','1000');url.searchParams.set('orderBy','createdTime asc');url.searchParams.set('fields','nextPageToken,files(id,name,createdTime,modifiedTime,webViewLink,mimeType)');if(pageToken)url.searchParams.set('pageToken',pageToken);const response=await gfetch(url);if(!response.ok)throw new Error(`Google Drive respondeu ${response.status}.`);const json=await response.json();output.push(...arr(json.files));pageToken=json.nextPageToken||''}while(pageToken);return output.filter(file=>/anota[cç][oõ]es.*gemini|gemini.*anota[cç][oõ]es|notes.*gemini|gemini.*notes/i.test(file?.name||''))}
-async function gmailJson(url){const response=await gfetch(url);if(!response.ok)throw Error('Gmail/Drive respondeu '+response.status+'; recebimento não confirmado.');return response.json()}
-async function receiptDocuments(){
-  const receipts=await collectReceipts(gmailJson,catalog.mailReceipts||{});catalog.mailReceipts=receipts;
-  const files=new Map(),dates=new Set();
-  async function read(id){
-    try{const f=await gmailJson('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id,name,createdTime,modifiedTime,webViewLink,mimeType,trashed');
-      if(!f.trashed&&f.mimeType==='application/vnd.google-apps.document'){files.set(id,f);const info=meetingInfo(f);if(info)dates.add(info.date);}
-    }catch{/* receipt remains available for retry */}
-  }
-  for(const id of Object.keys(receipts)){
-    if(excluded(id))continue;const prior=itemById(id);
-    if(prior&&['ignored','excluded'].includes(prior.status))continue;
-    if(prior&&['materialized','covered','fragment'].includes(prior.status)&&recordByFileId(id))continue;
-    await read(id);
-  }
-  for(const id of Object.keys(receipts)){
-    if(files.has(id)||excluded(id))continue;const prior=itemById(id);
-    if(prior&&dates.has(prior.meetingDate)&&!['ignored','excluded'].includes(prior.status))await read(id);
-  }
-  return [...files.values()];
-}
-async function exportDoc(id){const response=await gfetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent('text/plain')}`);if(!response.ok)throw new Error(`Não foi possível ler a anotação ${id}.`);const exported=await response.text();
-  if(transcriptEvidence(exported,'',true).valid)return exported;
-  try{
-    const doc=await gfetch('https://docs.googleapis.com/v1/documents/'+encodeURIComponent(id)+'?includeTabsContent=true');
-    if(!doc.ok)return exported;
-    const json=await doc.json(),parts=[];
-    function readBody(content){for(const el of arr(content)){if(el.paragraph)parts.push(arr(el.paragraph.elements).map(x=>x.textRun?.content||'').join(''));if(el.table)for(const row of arr(el.table.tableRows))for(const cell of arr(row.tableCells))readBody(cell.content);}}
-    function visit(tabs){for(const tab of arr(tabs)){readBody(tab.documentTab?.body?.content);visit(tab.childTabs)}}
-    if(arr(json.tabs).length)visit(json.tabs);else readBody(json.body?.content);
-    const all=parts.join('\n');
-    return transcriptEvidence(all,'',true).valid?all:exported;
-  }catch{return exported}
-}
+async function exportDoc(id){const response=await gfetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent('text/plain')}`);if(!response.ok)throw new Error(`Não foi possível ler a anotação ${id}.`);return response.text()}
 async function mapLimit(list,limit,fn){const output=new Array(list.length);let cursor=0;async function worker(){while(cursor<list.length){const index=cursor++;output[index]=await fn(list[index],index)}}await Promise.all(Array.from({length:Math.min(limit,list.length)},worker));return output}
 
 function section(raw,labels,endLabels=[]){const lines=String(raw||'').replace(/^\uFEFF/,'').split(/\r?\n/),starts=labels.map(normalizeIdentity),ends=endLabels.map(normalizeIdentity),start=lines.findIndex(line=>starts.includes(normalizeIdentity(line)));if(start<0)return'';let end=lines.length;for(let index=start+1;index<lines.length;index++)if(ends.includes(normalizeIdentity(lines[index]))){end=index;break}return lines.slice(start+1,end).join('\n').replace(/\n{3,}/g,'\n\n').trim()}
 function cleanLine(value=''){return String(value).replace(/\s*\(\d{2}:\d{2}:\d{2}\)(?:\s*\(\d{2}:\d{2}:\d{2}\))*\s*/g,' ').replace(/^[-*•]\s*/,'').replace(/\s+/g,' ').trim()}
 function escapeRx(value=''){return String(value).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}
 function neutralize(value,patient){let output=String(value||'');for(const name of [patient?.name,patient?.preferredName].filter(Boolean).sort((a,b)=>b.length-a.length))output=output.replace(new RegExp(`\\b${escapeRx(name)}\\b`,'gi'),'Paciente');output=output.replace(new RegExp(`\\b${escapeRx(preferences.professionalName)}\\b`,'gi'),'Profissional');return output}
-function buildClinicalDraft(raw,patient){const source=String(transcriptEvidence(raw,'',true).summary||'').trim();const summary=neutralize(section(source,['Resumo','Summary'],['Próximas etapas','Proximas etapas','Next steps','Detalhes','Details']),patient);const details=section(source,['Detalhes','Details'],['Revise as anotações','Revise as anotacoes']);const lines=String(details).split(/\r?\n/).map(cleanLine).filter(Boolean);const procedureRx=/orient|psicoeduc|reestrutur|question|socr[aá]t|registro|exposi[cç]|ativa[cç][aã]o comport|planej|trein|habilidade|relax|respira|mindful|preven[cç][aã]o|discut|trabalh|interven|explor|identific|valida[cç]|modelo|matriz|t[eé]cnica/i;const responseRx=/relat|referiu|percebeu|reconheceu|identificou|avaliou|decidiu|concordou|demonstrou|apresentou|melhora|dificuldade|redu[cç][aã]o|aumento|mant[eé]m|descreveu/i;const procedures=lines.filter(line=>procedureRx.test(line)).slice(0,6).map(line=>`• ${neutralize(line,patient)}`).join('\n');const responses=lines.filter(line=>responseRx.test(line)&&!procedureRx.test(line)).slice(0,5).map(line=>`• ${neutralize(line,patient)}`).join('\n');const steps=section(source,['Próximas etapas','Proximas etapas','Next steps'],['Detalhes','Details']).split(/\r?\n/).map(cleanLine).filter(Boolean).map(line=>`• ${neutralize(line,patient)}`).join('\n');const fallback=neutralize(source.slice(0,3500),patient);return{title:'Evolução de sessão',text:[`Foco clínico e evolução da sessão\n${summary||fallback||'Síntese automática indisponível.'}`,procedures?`Procedimentos técnico-científicos adotados\n${procedures}`:'',responses?`Resposta do paciente e resultados observados\n${responses}`:'',steps?`Plano terapêutico, tarefas e encaminhamentos\n${steps}`:''].filter(Boolean).join('\n\n'),followup:steps.replace(/^•\s*/gm,'').trim()}}
+function buildClinicalDraft(raw,patient){const source=String(raw).split(/📖\s*Transcri[cç][aã]o/i)[0].trim();const summary=neutralize(section(source,['Resumo','Summary'],['Próximas etapas','Proximas etapas','Next steps','Detalhes','Details']),patient);const details=section(source,['Detalhes','Details'],['Revise as anotações','Revise as anotacoes']);const lines=String(details).split(/\r?\n/).map(cleanLine).filter(Boolean);const procedureRx=/orient|psicoeduc|reestrutur|question|socr[aá]t|registro|exposi[cç]|ativa[cç][aã]o comport|planej|trein|habilidade|relax|respira|mindful|preven[cç][aã]o|discut|trabalh|interven|explor|identific|valida[cç]|modelo|matriz|t[eé]cnica/i;const responseRx=/relat|referiu|percebeu|reconheceu|identificou|avaliou|decidiu|concordou|demonstrou|apresentou|melhora|dificuldade|redu[cç][aã]o|aumento|mant[eé]m|descreveu/i;const procedures=lines.filter(line=>procedureRx.test(line)).slice(0,6).map(line=>`• ${neutralize(line,patient)}`).join('\n');const responses=lines.filter(line=>responseRx.test(line)&&!procedureRx.test(line)).slice(0,5).map(line=>`• ${neutralize(line,patient)}`).join('\n');const steps=section(source,['Próximas etapas','Proximas etapas','Next steps'],['Detalhes','Details']).split(/\r?\n/).map(cleanLine).filter(Boolean).map(line=>`• ${neutralize(line,patient)}`).join('\n');const fallback=neutralize(source.slice(0,3500),patient);return{title:'Evolução de sessão',text:[`Foco clínico e evolução da sessão\n${summary||fallback||'Síntese automática indisponível.'}`,procedures?`Procedimentos técnico-científicos adotados\n${procedures}`:'',responses?`Resposta do paciente e resultados observados\n${responses}`:'',steps?`Plano terapêutico, tarefas e encaminhamentos\n${steps}`:''].filter(Boolean).join('\n\n'),followup:steps.replace(/^•\s*/gm,'').trim()}}
 function deriveDuration(raw=''){let max=0;for(const match of String(raw).matchAll(/\b(\d{2}):(\d{2}):(\d{2})\b/g)){const seconds=Number(match[1])*3600+Number(match[2])*60+Number(match[3]);if(Number.isFinite(seconds))max=Math.max(max,seconds)}const minutes=Math.ceil(max/60);return minutes>=20&&minutes<=180?minutes:Number(preferences.defaultSessionMinutes||50)}
 
 function findAppointment(patientId,meeting,fileId,appointments){const direct=appointments.find(appointment=>appointment?.source?.fileId===fileId||appointment?.gemini?.fileId===fileId||appointment?.id===`gmappt_${fileId}`);if(direct)return direct;const target=new Date(meetingIso(meeting.date,meeting.time)).getTime();const candidates=appointments.filter(appointment=>appointment?.patientId===patientId&&appointment?.date===meeting.date&&appointment?.status!=='Cancelada').map(appointment=>({appointment,distance:Math.abs(new Date(meetingIso(appointment.date,appointment.time||'00:00')).getTime()-target)})).filter(item=>item.distance<=90*60000).sort((a,b)=>a.distance-b.distance);return candidates[0]?.appointment||null}
 function exclusionKey(fileId){return 'gemini-source-exclusion-v1:'+fileId}
 function excluded(fileId){return arr(data.settings).some(x=>x.id===exclusionKey(fileId))}
+function existingRealAppointment(patientId,entry,appointments){
+  const source=new Date(meetingIso(entry.meetingDate,entry.rawTime||entry.meetingTime)).getTime();
+  const candidates=appointments.filter(a=>{
+    if(a.patientId!==patientId||a.date!==entry.meetingDate||a.status==='Cancelada'||a.attendanceStatus==='Desmarcou')return false;
+    const independentlyPerformed=Boolean(a.sessionEndedAt)||a.clinicalSessionState==='Encerrada'||(a.status==='Realizada'&&!a.gemini?.fileId&&a.source?.type!=='google-meet-gemini');
+    const start=new Date(a.sessionStartedAt||meetingIso(a.date,a.time)).getTime();
+    return independentlyPerformed&&Number.isFinite(start)&&Math.abs(start-source)<=45*60000;
+  });
+  return candidates.length===1?candidates[0]:null;
+}
 function prepareMaterialization(entry,raw,appointments,records){
   if(excluded(entry.fileId))return null;
   const patient=patientById(entry.patientId);if(!patient)return null;
-  const evidence=transcriptEvidence(raw,entry.name,Boolean(forcedPatient(entry.fileId)),preferences.professionalName);
-  if(!evidence.valid){entry.status='review';entry.reason=evidence.reason;return null}
-  const resolved=resolveTranscriptAppointment(entry,appointments,records);
-  if(resolved.review){entry.status='review';entry.reason=resolved.review;return null}
-  const appointment=applyTranscriptAttendance(resolved.appointment,entry,nowISO());
-  const appointmentChanged=appointment!==resolved.appointment;
+  const appointment=existingRealAppointment(patient.id,entry,appointments);
+  if(!appointment){entry.status='review';entry.reason='Atendimento real correspondente não confirmado na agenda clínica.';return null}
   const sameSource=records.find(r=>r.source?.fileId===entry.fileId||r.id==='gmrec_'+entry.fileId);
-  const linked=records.filter(r=>strictRecordMatch(r,appointment)&&isSubstantiveRecord(r));
-  const legacy=records.filter(r=>r.patientId===patient.id&&r.date===entry.meetingDate&&!r.appointmentId&&!r.clinicalSessionId&&!isPlaceholderRecord(r)&&(!r.time||r.time===appointment.time));
-  if((sameSource&&!strictRecordMatch(sameSource,appointment))||linked.length>1||(!linked.length&&legacy.length)){entry.status='review';entry.reason='Prontuário anterior com vínculo ambíguo; preservar e revisar.';return{appointment,record:null,appointmentChanged,recordChanged:false}}
-  if(linked.some(r=>r.source?.type==='google-meet-gemini'&&r.source.fileId&&r.source.fileId!==entry.fileId)){entry.status='review';entry.reason='Sessão já possui prontuário de outra fonte Gemini; revisar sem sobrescrever.';return{appointment:resolved.appointment,record:null,appointmentChanged:false,recordChanged:false}}
-  const existing=(sameSource&&isSubstantiveRecord(sameSource)?sameSource:null)||linked.find(isSubstantiveRecord);
-  if(sameSource&&!existing&&(sameSource.status==='Finalizado'||(!isPlaceholderRecord(sameSource)&&String(sameSource.text||'').trim()))){entry.status='review';entry.reason='Registro existente preservado; revisão necessária.';return null}
-  if(existing){entry.status='covered';entry.recordId=existing.id;entry.appointmentId=appointment.id;return{appointment,record:existing,appointmentChanged,recordChanged:false}}
+  if(sameSource&&sameSource.patientId!==patient.id){entry.status='review';entry.reason='Fonte já vinculada a outra identidade; revisão obrigatória.';return null}
+  const existing=sameSource||records.find(r=>r.patientId===patient.id&&(r.appointmentId===appointment.id||r.clinicalSessionId===(appointment.clinicalSessionId||appointment.id)||r.date===appointment.date));
+  if(existing){entry.status='covered';entry.recordId=existing.id;entry.appointmentId=appointment.id;return{appointment,record:existing,appointmentChanged:false,recordChanged:false}}
   const draft=buildClinicalDraft(raw,patient),at=nowISO();
-  const record={id:sameSource?.id||'gmrec_'+entry.fileId,patientId:patient.id,appointmentId:appointment.id,clinicalSessionId:appointment.clinicalSessionId||appointment.id,title:draft.title,date:entry.meetingDate,time:entry.rawTime||entry.meetingTime,status:'Rascunho IA',text:draft.text,followup:draft.followup,requiresReview:true,createdAt:at,updatedAt:at,addenda:[],source:{type:'google-meet-gemini',fileId:entry.fileId,url:entry.url||'',title:entry.name||'',sourceModifiedAt:entry.modifiedTime,rawTime:entry.rawTime||entry.meetingTime,version:VERSION,clinicalPromptVersion:PROMPT_VERSION,aiSource:'Google Meet/Gemini'}};
+  const record={id:'gmrec_'+entry.fileId,patientId:patient.id,appointmentId:appointment.id,clinicalSessionId:appointment.clinicalSessionId||appointment.id,title:draft.title,date:entry.meetingDate,time:entry.rawTime||entry.meetingTime,status:'Rascunho IA',text:draft.text,followup:draft.followup,requiresReview:true,createdAt:at,updatedAt:at,addenda:[],source:{type:'google-meet-gemini',fileId:entry.fileId,url:entry.url||'',title:entry.name||'',sourceModifiedAt:entry.modifiedTime,rawTime:entry.rawTime||entry.meetingTime,version:VERSION,clinicalPromptVersion:PROMPT_VERSION,aiSource:'Google Meet/Gemini'}};
   entry.status='materialized';entry.recordId=record.id;entry.appointmentId=appointment.id;
-  return{appointment,record,appointmentChanged,recordChanged:true};
+  return{appointment,record,appointmentChanged:false,recordChanged:true};
 }
 function forcedPatient(fileId){const id=catalog.verifiedLinks?.[fileId];return id?patientById(id):null}
 async function applyPrivateScheduleExclusions(rules){
@@ -201,85 +160,44 @@ async function applyPrivateSourceExclusions(){
 function shouldPauseForConflict(){return syncState==='conflict'}
 function scheduleReconcile(reason,delay=700){setTimeout(()=>void reconcileGemini({quiet:true,reason}),delay)}
 
-export async function reconcileGemini({quiet=true,force=false,reason='automatic',auditOnly=false}={}){
+export async function reconcileGemini({quiet=true,force=false,reason='automatic'}={}){
   if(scanning||runtime.locked||!runtime.key||!runtime.dataReady||globalThis.__rmSyncApplying)return false;
   if(shouldPauseForConflict()){emit('paused','Gemini pausado: resolva o conflito real de Dados.');return false}
   if(!navigator.onLine){emit('paused','Sem conexão; rascunhos já locais permanecem preservados.');return false}
   if(!force&&Date.now()-lastRunAt<MIN_RETRY_MS)return false;
-  const manual=auditOnly||(force&&['comando manual','identidade confirmada'].includes(reason));
-  scanning=true;
   await loadToken();
   if(!tokenValid()){
-    scanning=false;
     emit('disconnected','Renove o Google Workspace para Agenda + Drive.');
     document.dispatchEvent(new CustomEvent('rm:workspace-auto-renew-request',{detail:{reason:'gemini-reconcile-v270'}}));
     return false;
   }
-  if(!manual&&!tokenScope.split(/\s+/).includes(GMAIL_READ_SCOPE)){scanning=false;emit('paused','Autorize leitura do Gmail em Renovar Google Workspace. A conciliação manual permanece disponível.');return false}
-  lastRunAt=Date.now();emit('scanning',`Conferindo Anotações do Gemini · ${reason}.`);
+  scanning=true;lastRunAt=Date.now();emit('scanning',`Conferindo Anotações do Gemini · ${reason}.`);
   const catalogBefore=clone(catalog);
   try{
-    if(!auditOnly)await applyPrivateSourceExclusions();
-    const files=manual?await listDocs():await receiptDocuments();catalog.filesSeen=manual?files.length:Object.keys(catalog.mailReceipts||{}).length;
+    await applyPrivateSourceExclusions();
+    const files=await listDocs();catalog.filesSeen=files.length;
     const identityRebuild=catalog.identityRuleVersion!==IDENTITY_RULE_VERSION;
     if(identityRebuild)catalog.aliases={};
-    const candidates=files.filter(file=>{const previous=itemById(file.id);return !excluded(file.id)&&(manual?(identityRebuild||force||!previous||previous.modifiedTime!==file.modifiedTime||['review','write_failed','ready'].includes(previous.status)):true)});
-    const fetched=await mapLimit(candidates,CONCURRENCY,async file=>{const meeting=meetingInfo(file);if(!meeting)return{file,meeting:null,raw:''};try{return{file,meeting,raw:await exportDoc(file.id)}}catch{return{file,meeting,raw:'',readFailed:true}}});
+    const candidates=files.filter(file=>{const previous=itemById(file.id);return !excluded(file.id)&&(identityRebuild||force||!previous||previous.modifiedTime!==file.modifiedTime||['review','write_failed','ready'].includes(previous.status))});
+    const fetched=await mapLimit(candidates,CONCURRENCY,async file=>{const meeting=meetingInfo(file);if(!meeting)return{file,meeting:null,raw:''};return{file,meeting,raw:await exportDoc(file.id)}});
     catalog.aliases=learnAliasesFromDocuments({raws:fetched.map(item=>item.raw).filter(Boolean),patients:activePatients(),professionalName:preferences.professionalName,existingAliases:catalog.aliases});
     catalog.identityRuleVersion=IDENTITY_RULE_VERSION;
 
-    const appointments=[...arr(data.appointments)],records=[...arr(data.records)],appointmentWrites=new Map(),recordWrites=new Map(),identified=[],auditRows=[];
+    const appointments=[...arr(data.appointments)],records=[...arr(data.records)],appointmentWrites=new Map(),recordWrites=new Map();
     for(const item of fetched){
       if(!item.meeting){upsertItem({fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||'',modifiedTime:item.file.modifiedTime||'',status:'review',reason:'Data/hora não identificada no título.',version:VERSION});continue}
-      if(item.readFailed){upsertItem({fileId:item.file.id,name:item.file.name,meetingDate:item.meeting.date,meetingTime:item.meeting.time,status:'write_failed',reason:'Fonte indisponível; tentativa futura necessária.'});continue}
       const forced=forcedPatient(item.file.id);
-      const evidence=transcriptEvidence(item.raw,item.file.name,Boolean(forced),preferences.professionalName);
-      const match=!evidence.valid?{patient:null,reason:evidence.reason}:forced?{patient:forced,evidence:'associação clínica confirmada manualmente'}:identifyPatientFromDocument({raw:evidence.labels.filter(l=>l!==evidence.professionalLabel).map(l=>l+': fala').join('\n'),patients:activePatients(),professionalName:preferences.professionalName,learnedAliases:catalog.verifiedAliases||{}});
-      if(!match.patient){upsertItem({fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||'',modifiedTime:item.file.modifiedTime||'',meetingDate:item.meeting.date,meetingTime:item.meeting.time,rawTime:item.meeting.rawTime||item.meeting.time,status:!evidence.valid&&/Transcrição não localizada/.test(evidence.reason)?'ready':'review',reason:match.reason||'Paciente não identificado com segurança.',version:VERSION});continue}
+      const match=forced?{patient:forced,evidence:'associação clínica confirmada manualmente'}:identifyPatientFromDocument({raw:item.raw,patients:activePatients(),professionalName:preferences.professionalName,learnedAliases:catalog.aliases});
+      if(!match.patient){upsertItem({fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||'',modifiedTime:item.file.modifiedTime||'',meetingDate:item.meeting.date,meetingTime:item.meeting.time,rawTime:item.meeting.rawTime||item.meeting.time,status:'review',reason:match.reason||'Paciente não identificado com segurança.',version:VERSION});continue}
       const entry={fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||`https://docs.google.com/document/d/${item.file.id}`,modifiedTime:item.file.modifiedTime||'',patientId:match.patient.id,meetingDate:item.meeting.date,meetingTime:item.meeting.time,rawTime:item.meeting.rawTime||item.meeting.time,status:'ready',reason:match.evidence||'',version:VERSION};
-      entry.durationSeconds=transcriptSeconds(item.raw);identified.push({entry,raw:item.raw});
-    }
-    const byId=new Map(identified.map(x=>[x.entry.fileId,x.raw]));
-    for(const group of groupTranscriptFragments(identified.map(x=>x.entry))){
-      const entry=group[0],raw=byId.get(entry.fileId),ids=group.map(x=>x.fileId);
-      const related=records.filter(r=>ids.some(id=>r.source?.fileId===id||arr(r.source?.fileIds).includes(id)||r.id==='gmrec_'+id));
-      const distinctAppointments=appointments.filter(a=>ids.some(id=>a.gemini?.fileId===id||arr(a.gemini?.fileIds).includes(id)||a.id==='gmappt_'+id));
-      if(related.some(r=>r.patientId!==entry.patientId)||distinctAppointments.some(a=>a.patientId!==entry.patientId)||related.length>1||distinctAppointments.length>1){
-        for(const part of group)upsertItem({...part,status:'review',reason:'Fragmentos com vínculos divergentes; revisão obrigatória.'});continue;
-      }
-      // When a later fragment already owns the session, never manufacture a second appointment.
-      if(group.length>1&&((related.length&&related[0].source?.fileId!==entry.fileId)||(distinctAppointments.length&&distinctAppointments[0].gemini?.fileId!==entry.fileId))){
-        for(const part of group)upsertItem({...part,status:'review',reason:'Fragmento vinculado anteriormente; consolidar em revisão profissional.'});continue;
-      }
-      const prepared=prepareMaterialization(entry,raw,appointments,records);
+      const prepared=prepareMaterialization(entry,item.raw,appointments,records);
       if(!prepared){upsertItem(entry);continue}
-      if(auditOnly&&prepared.recordChanged)auditRows.push({patient:patientById(entry.patientId)?.name||'Paciente',date:entry.meetingDate,time:entry.rawTime||entry.meetingTime,count:group.length});
-      if(group.length>1&&prepared.recordChanged){
-        const drafts=group.map(part=>buildClinicalDraft(byId.get(part.fileId),patientById(entry.patientId)));
-        prepared.record={...prepared.record,text:drafts.map((draft,i)=>'Segmento '+(i+1)+' — '+(group[i].rawTime||group[i].meetingTime)+'\n'+draft.text).join('\n\n'),followup:[...new Set(drafts.map(d=>d.followup).filter(Boolean))].join('\n'),source:{...prepared.record.source,fileIds:ids,fragmentCount:group.length}};
-      }
-      if(group.length>1&&prepared.appointment){
-        const ap=prepared.appointment;
-        if(!ids.every(id=>arr(ap.gemini?.fileIds).includes(id))){
-          prepared.appointment={...ap,gemini:{...ap.gemini,fileIds:ids},updatedAt:nowISO()};prepared.appointmentChanged=true;
-        }
-      }
-      if(group.length>1&&prepared.record&&!prepared.recordChanged&&!ids.every(id=>id===prepared.record.source?.fileId||arr(prepared.record.source?.fileIds).includes(id))){
-        entry.status='review';entry.reason='Prontuário preservado; conferir fragmentos adicionais e registrar adendo se necessário.';
-      }
-      for(const part of group.slice(1))upsertItem({...part,canonicalFileId:entry.fileId,appointmentId:prepared.appointment?.id,recordId:prepared.record?.id,status:entry.status==='review'?'review':'fragment',reason:entry.reason});
-
       if(prepared.appointmentChanged){appointmentWrites.set(prepared.appointment.id,prepared.appointment);const index=appointments.findIndex(current=>current.id===prepared.appointment.id);if(index>=0)appointments[index]=prepared.appointment;else appointments.push(prepared.appointment)}
       if(prepared.recordChanged){recordWrites.set(prepared.record.id,prepared.record);const index=records.findIndex(current=>current.id===prepared.record.id);if(index>=0)records[index]=prepared.record;else records.push(prepared.record)}
       upsertItem(entry);
     }
     for(const file of files){if(candidates.some(candidate=>candidate.id===file.id))continue;const previous=itemById(file.id);if(previous)upsertItem({...previous,name:file.name,url:file.webViewLink||previous.url||'',modifiedTime:file.modifiedTime||previous.modifiedTime||''})}
 
-    if(auditOnly){
-      const pendingReview=arr(catalog.items).filter(i=>i.status==='review'||i.status==='ready'||i.status==='write_failed').length;
-      catalog=catalogBefore;
-      modal('Prontuários ausentes — auditoria privada',`<p class="muted">Somente sessões identificadas sem prontuário substancial e com vínculo seguro. Nenhum registro foi alterado. ${pendingReview} fonte(s) precisam de revisão separada.</p>${auditRows.length?auditRows.map(r=>`<div class="gemini-queue-row"><strong>${esc(r.patient)}</strong><span>${esc(r.date.split('-').reverse().join('/'))} · ${esc(r.time)} · ${r.count} fonte(s)</span></div>`).join(''):'<div class="notice">Nenhuma ausência confirmada nesta varredura.</div>'}`,`<button class="btn secondary" data-action="close-modal">Fechar</button>`,true);return true;
-    }
     if(appointmentWrites.size||recordWrites.size){
       const batches=[];
       if(appointmentWrites.size)batches.push({storeName:'appointments',values:[...appointmentWrites.values()]});
@@ -299,17 +217,17 @@ export async function reconcileGemini({quiet=true,force=false,reason='automatic'
   }finally{scanning=false;decorateAll()}
 }
 
-function patientItems(){const patient=selectedPatient();return patient?arr(catalog.items).filter(item=>item.patientId===patient.id&&['materialized','covered','ready','review'].includes(item.status)&&!item.canonicalFileId).sort((a,b)=>`${b.meetingDate||''}${b.meetingTime||''}`.localeCompare(`${a.meetingDate||''}${a.meetingTime||''}`)):[]}
-function stats(){const items=arr(catalog.items),safe=items.filter(item=>item.patientId&&!item.canonicalFileId),review=items.filter(item=>item.status==='review'),records=safe.filter(item=>recordByFileId(item.fileId));return{safe,review,records}}
+function patientItems(){const patient=selectedPatient();return patient?arr(catalog.items).filter(item=>item.patientId===patient.id&&['materialized','covered','ready'].includes(item.status)).sort((a,b)=>`${b.meetingDate||''}${b.meetingTime||''}`.localeCompare(`${a.meetingDate||''}${a.meetingTime||''}`)):[]}
+function stats(){const items=arr(catalog.items),safe=items.filter(item=>item.patientId),review=items.filter(item=>item.status==='review'),records=safe.filter(item=>recordByFileId(item.fileId));return{safe,review,records}}
 function syncLabel(){if(syncState==='synced')return'Dados ✓';if(syncState==='conflict')return'Dados !';if(syncState==='syncing')return'Dados ↻';return'Dados •'}
-function settingsMarkup(){const current=stats(),last=catalog.lastScanAt?new Date(catalog.lastScanAt).toLocaleString('pt-BR'):'Ainda não executado';return`<section id="rm-gemini-clinical" class="card mt-16"><div class="card-title"><div><div class="eyebrow">Integração clínica · v${VERSION}</div><h3 class="mb-0">Google Meet · Gemini</h3></div><span class="badge">${scanning?'Conferindo':tokenValid()?'Conectado':'Reconectar'}</span></div><p class="muted">Hierarquia clínica: transcrição válida confirma atendimento; presença na plataforma é a segunda evidência; Calendar é apenas agenda. Vínculos ambíguos exigem revisão. A geração automática depende do e-mail autenticado do Gemini; a conciliação histórica manual permanece disponível. A sincronização remota é posterior.</p><div class="gemini-metrics"><span><strong>${current.safe.length}</strong> sessões identificadas</span><span><strong>${current.records.length}</strong> prontuários</span><span><strong>${current.review.length}</strong> revisar</span><span><strong>${catalog.filesSeen}</strong> arquivos</span></div><div class="small muted mt-12">Backfill desde 01/05/2026 · ${syncLabel()} · Última conciliação: ${esc(last)}.</div><div class="flex gap-8 wrap mt-16"><button class="btn" data-action="gemini-reconcile-v270" ${scanning?'disabled':''}>Conciliar agora</button>${current.review.length?'<button class="btn secondary" data-action="gemini-review-hub-v270">Revisar identidades</button>':''}<button class="btn secondary" data-action="workspace-connect">Renovar Google Workspace</button></div><div class="notice mt-12"><strong>Prontuário:</strong> cada sessão associada com segurança gera Rascunho IA. Para processamento automático, autorize a leitura do Gmail; use Conciliar agora para recuperação histórica. Registros finalizados não são sobrescritos; ambiguidades permanecem para decisão profissional.</div></section>`}
+function settingsMarkup(){const current=stats(),last=catalog.lastScanAt?new Date(catalog.lastScanAt).toLocaleString('pt-BR'):'Ainda não executado';return`<section id="rm-gemini-clinical" class="card mt-16"><div class="card-title"><div><div class="eyebrow">Integração clínica · v${VERSION}</div><h3 class="mb-0">Google Meet · Gemini</h3></div><span class="badge">${scanning?'Conferindo':tokenValid()?'Conectado':'Reconectar'}</span></div><p class="muted">Conciliação estrita: exige identidade e atendimento real correspondente, preserva a agenda e não sobrescreve prontuários existentes. A sincronização remota é posterior e não condiciona a gravação local.</p><div class="gemini-metrics"><span><strong>${current.safe.length}</strong> sessões identificadas</span><span><strong>${current.records.length}</strong> prontuários</span><span><strong>${current.review.length}</strong> revisar</span><span><strong>${catalog.filesSeen}</strong> arquivos</span></div><div class="small muted mt-12">Backfill desde 01/05/2026 · ${syncLabel()} · Última conciliação: ${esc(last)}.</div><div class="flex gap-8 wrap mt-16"><button class="btn" data-action="gemini-reconcile-v270" ${scanning?'disabled':''}>Conciliar agora</button>${current.review.length?'<button class="btn secondary" data-action="gemini-review-hub-v270">Revisar identidades</button>':''}<button class="btn secondary" data-action="workspace-connect">Renovar Google Workspace</button></div><div class="notice mt-12"><strong>Prontuário:</strong> cada sessão associada com segurança gera Rascunho IA. Registros finalizados não são sobrescritos; ambiguidades permanecem para decisão profissional.</div></section>`}
 function decorateSettings(){if(runtime.locked||runtime.route!=='settings')return;const main=document.getElementById('main-content');if(!main)return;const old=document.getElementById('rm-gemini-clinical'),html=settingsMarkup();if(old?.__rmGeminiMarkup===html)return;const wrap=document.createElement('div');wrap.innerHTML=html;const next=wrap.firstElementChild;next.__rmGeminiMarkup=html;if(old)old.replaceWith(next);else main.appendChild(next)}
-function decorateRecords(){if(runtime.locked||runtime.route!=='patients'||runtime.patientTab!=='records')return;const patient=selectedPatient();if(!patient)return;const main=document.getElementById('main-content');if(!main)return;let bar=document.getElementById('rm-ai-record-toolbar');if(!bar){bar=document.createElement('div');bar.id='rm-ai-record-toolbar';bar.className='card mb-16';const grid=main.querySelector('.grid');if(grid)grid.insertAdjacentElement('beforebegin',bar);else main.prepend(bar)}const items=patientItems(),missing=items.filter(item=>!recordByFileId(item.fileId)),review=items.some(item=>item.status==='review');bar.innerHTML=`<div class="card-title"><div><div class="eyebrow">Prontuário assistido por IA</div><h3 class="mb-0">${items.length} sessão(ões) do Gemini</h3></div><span class="badge">${scanning?'Conferindo':catalog.lastError?'Falha na conciliação':!tokenValid()?'Reconectar':!catalog.lastScanAt||!items.length?'Sem evidência conciliada':review?'Revisão necessária':missing.length?`${missing.length} pendente(s)`:'Conciliado'}</span></div><p class="small muted">O draft utiliza o resumo Gemini e o prompt clínico ${PROMPT_VERSION}; a gravação é confirmada por read-back antes de aparecer como concluída.</p><div class="flex gap-8 wrap"><button class="btn" data-action="gemini-ai-hub-v270">Gerar/revisar prontuário IA</button><button class="btn secondary" data-action="gemini-reconcile-v270">Conciliar sessões</button><button class="btn secondary" data-action="gemini-audit-missing-v403">Auditar prontuários ausentes</button></div>`}
+function decorateRecords(){if(runtime.locked||runtime.route!=='patients'||runtime.patientTab!=='records')return;const patient=selectedPatient();if(!patient)return;const main=document.getElementById('main-content');if(!main)return;let bar=document.getElementById('rm-ai-record-toolbar');if(!bar){bar=document.createElement('div');bar.id='rm-ai-record-toolbar';bar.className='card mb-16';const grid=main.querySelector('.grid');if(grid)grid.insertAdjacentElement('beforebegin',bar);else main.prepend(bar)}const items=patientItems(),missing=items.filter(item=>!recordByFileId(item.fileId));bar.innerHTML=`<div class="card-title"><div><div class="eyebrow">Prontuário assistido por IA</div><h3 class="mb-0">${items.length} sessão(ões) do Gemini</h3></div><span class="badge">${missing.length?`${missing.length} pendente(s)`:'Atualizado'}</span></div><p class="small muted">O draft utiliza o resumo Gemini e o prompt clínico ${PROMPT_VERSION}; a gravação é confirmada por read-back antes de aparecer como concluída.</p><div class="flex gap-8 wrap"><button class="btn" data-action="gemini-ai-hub-v270">Gerar/revisar prontuário IA</button><button class="btn secondary" data-action="gemini-reconcile-v270">Conciliar sessões</button></div>`}
 function aiHub(){const items=patientItems();modal('Gerar prontuário por IA',items.length?`<div class="notice"><strong>Prompt ${PROMPT_VERSION}</strong><br>${esc(PROFESSIONAL_PROMPT)}</div><div class="gemini-queue mt-16">${items.map(item=>{const record=recordByFileId(item.fileId);return`<div class="gemini-queue-row"><div><strong>${esc(item.meetingDate?.split('-').reverse().join('/')||'—')} · ${esc(item.meetingTime||'')}</strong><div class="tiny muted">${record?esc(record.status||'Prontuário existente'):'Prontuário pendente'}</div></div><button class="btn ${record?'secondary':''}" data-action="gemini-ai-generate-v270" data-id="${esc(item.fileId)}">${record?'Regenerar rascunho IA':'Gerar prontuário por IA'}</button></div>`}).join('')}</div>`:'<div class="notice">Nenhuma sessão Gemini associada a este paciente. Use Conciliar agora.</div>',`<button class="btn secondary" data-action="close-modal">Fechar</button>`,true)}
 function reviewHub(){const review=arr(catalog.items).filter(item=>item.status==='review');modal('Revisar identidades Gemini',review.length?`<div class="notice">Somente sessões que não puderam ser vinculadas com segurança aparecem aqui. A escolha fica cifrada no catálogo clínico local.</div><div class="gemini-queue mt-16">${review.map(item=>`<div class="gemini-queue-row"><div><strong>${esc(item.meetingDate?.split('-').reverse().join('/')||'Data não identificada')} · ${esc(item.meetingTime||'')}</strong><div class="tiny muted">${esc(item.reason||'Identidade pendente')}</div></div><button class="btn secondary" data-action="gemini-review-link-v270" data-id="${esc(item.fileId)}">Associar paciente</button></div>`).join('')}</div>`:'<div class="notice">Nenhuma identidade pendente.</div>',`<button class="btn secondary" data-action="close-modal">Fechar</button>`,true)}
 function reviewLink(fileId){const item=itemById(fileId),patients=activePatients();if(!item)throw new Error('Sessão não localizada.');modal('Associar sessão ao paciente',`<div class="notice warning">Confirme somente se você reconhecer a sessão. A associação fica cifrada no cofre local e poderá ensinar o alias do Meet para sessões futuras.</div><div class="field mt-16"><label>Paciente</label><select id="rm-gemini-review-patient" class="select"><option value="">Selecione</option>${patients.map(patient=>`<option value="${esc(patient.id)}">${esc(patient.preferredName||patient.name||'Paciente')}</option>`).join('')}</select></div><input id="rm-gemini-review-file" type="hidden" value="${esc(fileId)}">`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="gemini-review-save-v270">Salvar associação</button>`,true)}
-async function saveReviewLink(){const fileId=String(document.getElementById('rm-gemini-review-file')?.value||''),patientId=String(document.getElementById('rm-gemini-review-patient')?.value||'');if(!fileId||!patientId||!patientById(patientId))throw new Error('Selecione um paciente válido.');await loadToken();if(!tokenValid())throw new Error('Renove o Google Workspace.');const raw=await exportDoc(fileId),evidence=transcriptEvidence(raw,'',true,preferences.professionalName),labels=(evidence.labels||[]).filter(label=>label!==evidence.professionalLabel);catalog.manualLinks={...(catalog.manualLinks||{}),[fileId]:patientId};catalog.verifiedLinks={...(catalog.verifiedLinks||{}),[fileId]:patientId};if(labels.length===1)catalog.verifiedAliases={...(catalog.verifiedAliases||{}),[labels[0]]:patientId};await saveCatalog();closeModal();await reconcileGemini({quiet:false,force:true,reason:'identidade confirmada'})}
-async function regenerate(fileId){if(shouldPauseForConflict())throw new Error('Resolva o conflito real de Dados antes de gerar novo rascunho.');const item=itemById(fileId);if(item?.canonicalFileId||item?.status==='review')throw Error('Use a conciliação de sessões para preservar o vínculo canônico.');if(item?.durationSeconds&&item.durationSeconds<2400){await reconcileGemini({quiet:false,force:true,reason:'comando manual'});return}if(!item?.patientId)throw new Error('Sessão Gemini não localizada.');const existing=recordByFileId(fileId);if(existing)throw new Error('Já existe prontuário para esta fonte. Use a revisão do registro existente.');if(excluded(fileId))throw new Error('Fonte não clínica excluída.');await loadToken();if(!tokenValid())throw new Error('Renove o Google Workspace.');const raw=await exportDoc(fileId),prepared=prepareMaterialization({...item},raw,[...arr(data.appointments)],[...arr(data.records)],{force:true}),batches=[];if(!prepared||(!prepared.recordChanged&&!prepared.appointmentChanged))throw new Error('Fonte clínica não confirmada, vínculo ambíguo ou prontuário já existente.');if(prepared.appointmentChanged)batches.push({storeName:'appointments',values:[prepared.appointment]});if(prepared.recordChanged)batches.push({storeName:'records',values:[prepared.record]});const previous=globalThis.__rmSyncApplying;globalThis.__rmSyncApplying=true;try{await bulkPutEncryptedAtomic(batches,runtime.key,{verify:true})}finally{globalThis.__rmSyncApplying=previous}if(prepared.appointmentChanged){const index=data.appointments.findIndex(current=>current.id===prepared.appointment.id);if(index>=0)data.appointments[index]=prepared.appointment;else data.appointments.push(prepared.appointment)}if(prepared.recordChanged){const index=data.records.findIndex(current=>current.id===prepared.record.id);if(index>=0)data.records[index]=prepared.record;else data.records.push(prepared.record)}document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'records',id:prepared.record?.id||'',kind:'gemini-regenerate-v270',at:nowISO(),verified:true}}));closeModal();runtime.patientTab='records';window.__rmRender?.();toast('Rascunho IA gravado e verificado. Revise antes de finalizar.','success')}
+async function saveReviewLink(){const fileId=String(document.getElementById('rm-gemini-review-file')?.value||''),patientId=String(document.getElementById('rm-gemini-review-patient')?.value||'');if(!fileId||!patientId||!patientById(patientId))throw new Error('Selecione um paciente válido.');await loadToken();if(!tokenValid())throw new Error('Renove o Google Workspace.');const raw=await exportDoc(fileId),professional=normalizeIdentity(preferences.professionalName),labels=participantLabels(raw).filter(label=>label&&label!==professional);catalog.manualLinks={...(catalog.manualLinks||{}),[fileId]:patientId};catalog.verifiedLinks={...(catalog.verifiedLinks||{}),[fileId]:patientId};if(labels.length===1)catalog.aliases={...(catalog.aliases||{}),[labels[0]]:patientId};await saveCatalog();closeModal();await reconcileGemini({quiet:false,force:true,reason:'identidade confirmada'})}
+async function regenerate(fileId){if(shouldPauseForConflict())throw new Error('Resolva o conflito real de Dados antes de gerar novo rascunho.');const item=itemById(fileId);if(!item?.patientId)throw new Error('Sessão Gemini não localizada.');const existing=recordByFileId(fileId);if(existing)throw new Error('Já existe prontuário para esta fonte. Use a revisão do registro existente.');if(excluded(fileId))throw new Error('Fonte não clínica excluída.');await loadToken();if(!tokenValid())throw new Error('Renove o Google Workspace.');const raw=await exportDoc(fileId),prepared=prepareMaterialization({...item},raw,[...arr(data.appointments)],[...arr(data.records)],{force:true}),batches=[];if(!prepared||!prepared.recordChanged)throw new Error('Atendimento real não confirmado ou prontuário já existente.');if(prepared.appointmentChanged)batches.push({storeName:'appointments',values:[prepared.appointment]});if(prepared.recordChanged)batches.push({storeName:'records',values:[prepared.record]});const previous=globalThis.__rmSyncApplying;globalThis.__rmSyncApplying=true;try{await bulkPutEncryptedAtomic(batches,runtime.key,{verify:true})}finally{globalThis.__rmSyncApplying=previous}if(prepared.appointmentChanged){const index=data.appointments.findIndex(current=>current.id===prepared.appointment.id);if(index>=0)data.appointments[index]=prepared.appointment;else data.appointments.push(prepared.appointment)}if(prepared.recordChanged){const index=data.records.findIndex(current=>current.id===prepared.record.id);if(index>=0)data.records[index]=prepared.record;else data.records.push(prepared.record)}document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'records',id:prepared.record?.id||'',kind:'gemini-regenerate-v270',at:nowISO(),verified:true}}));closeModal();runtime.patientTab='records';window.__rmRender?.();toast('Rascunho IA gravado e verificado. Revise antes de finalizar.','success')}
 function decorateAll(){decorateSettings();decorateRecords()}
 async function activate(){await Promise.all([loadCatalog(),loadToken()]);emit(tokenValid()?'connected':'disconnected',tokenValid()?'Google Meet/Gemini pronto.':'Google Workspace precisa ser renovado.');decorateAll();clearInterval(timer);timer=setInterval(()=>{if(!document.hidden&&navigator.onLine&&!shouldPauseForConflict()&&Date.now()-lastRunAt>=POLL_MS)void reconcileGemini({quiet:true,reason:'poll'})},POLL_MS);if(navigator.onLine&&!shouldPauseForConflict())scheduleReconcile('abertura da plataforma',1200)}
 
@@ -320,4 +238,4 @@ document.addEventListener('rm:workspace-auto-renew',event=>{if(event.detail?.sta
 document.addEventListener('rm:sync-status',event=>{const previous=syncState;syncState=event.detail?.status||syncState;if(syncState==='conflict')emit('paused','Gemini pausado: resolva o conflito real de Dados.');else if(previous==='conflict'&&syncState!=='conflict')scheduleReconcile('conflito resolvido',500);decorateAll()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&navigator.onLine&&!shouldPauseForConflict()&&Date.now()-lastRunAt>=POLL_MS)void reconcileGemini({quiet:true,reason:'retorno à aba'})});
 window.addEventListener('online',()=>{if(!shouldPauseForConflict())scheduleReconcile('conexão restabelecida',450)});
-document.addEventListener('click',event=>{const element=event.target.closest?.('[data-action]');if(!element)return;const action=element.dataset.action;if(!['gemini-reconcile-v270','gemini-ai-hub-v270','gemini-ai-generate-v270','gemini-review-hub-v270','gemini-review-link-v270','gemini-review-save-v270','gemini-audit-missing-v403'].includes(action))return;event.preventDefault();event.stopImmediatePropagation();if(action==='gemini-audit-missing-v403'){if(event.isTrusted)void reconcileGemini({quiet:false,force:true,auditOnly:true,reason:'auditoria privada'});return}if(action==='gemini-reconcile-v270'){if(!event.isTrusted)return;void reconcileGemini({quiet:false,force:true,reason:'comando manual'});return}if(action==='gemini-ai-hub-v270'){runtime.patientTab='records';window.__rmRender?.();setTimeout(aiHub,80);return}if(action==='gemini-ai-generate-v270'){void regenerate(element.dataset.id).catch(error=>toast(error.message||'Não foi possível gerar o prontuário.','error'));return}if(action==='gemini-review-hub-v270'){reviewHub();return}if(action==='gemini-review-link-v270'){try{reviewLink(element.dataset.id)}catch(error){toast(error.message||'Não foi possível abrir a revisão.','error')}return}if(action==='gemini-review-save-v270')void saveReviewLink().catch(error=>toast(error.message||'Não foi possível salvar a associação.','error'))},true);
+document.addEventListener('click',event=>{const element=event.target.closest?.('[data-action]');if(!element)return;const action=element.dataset.action;if(!['gemini-reconcile-v270','gemini-ai-hub-v270','gemini-ai-generate-v270','gemini-review-hub-v270','gemini-review-link-v270','gemini-review-save-v270'].includes(action))return;event.preventDefault();event.stopImmediatePropagation();if(action==='gemini-reconcile-v270'){void reconcileGemini({quiet:false,force:true,reason:'comando manual'});return}if(action==='gemini-ai-hub-v270'){runtime.patientTab='records';window.__rmRender?.();setTimeout(aiHub,80);return}if(action==='gemini-ai-generate-v270'){void regenerate(element.dataset.id).catch(error=>toast(error.message||'Não foi possível gerar o prontuário.','error'));return}if(action==='gemini-review-hub-v270'){reviewHub();return}if(action==='gemini-review-link-v270'){try{reviewLink(element.dataset.id)}catch(error){toast(error.message||'Não foi possível abrir a revisão.','error')}return}if(action==='gemini-review-save-v270')void saveReviewLink().catch(error=>toast(error.message||'Não foi possível salvar a associação.','error'))},true);

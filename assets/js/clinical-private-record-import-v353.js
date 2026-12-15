@@ -168,9 +168,9 @@ async function run({manual=false}={}){
   }finally{running=false}
 }
 
-// Historical private patch requires an explicit professional recovery action.
-
-
+document.addEventListener('rm:data-ready',()=>setTimeout(()=>void run(),900));
+document.addEventListener('rm:google-workspace-authorized',()=>setTimeout(()=>void run(),600));
+document.addEventListener('rm:local-data-changed',event=>{if(String(event?.detail?.kind||'')==='private-record-import-v356')return;setTimeout(()=>void run(),500)});
 globalThis.__rmPrivateRecordImport={version:VERSION,run,status:()=>globalThis.__rmPrivateRecordImportStatus||null};
 
 document.addEventListener('click',async e=>{const b=e.target.closest?.('[data-rm-private-recover]');if(!b)return;e.preventDefault();e.stopImmediatePropagation();b.disabled=true;const output=document.getElementById('rm-private-recovery-status');if(output)output.textContent='Verificando o pacote privado e a base clínica…';try{const result=await run({manual:true});const message=result?.error|| (result?.imported?'Recuperação gravada e conferida. Revise o rascunho no histórico.':result?.unresolved?'Recuperação bloqueada: identificação ou vínculo da sessão não é inequívoco.':result?.skippedFinal?'Registro existente preservado; consulte o histórico.':'Nenhuma alteração necessária.');const el=document.getElementById('rm-private-recovery-status');if(el)el.textContent=message;else globalThis.alert(message)}catch(err){if(output)output.textContent=String(err?.message||err)}finally{b.disabled=false}},true);
