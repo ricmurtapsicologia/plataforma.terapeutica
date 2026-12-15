@@ -23,17 +23,22 @@ export function verifiedReceipt(message){
   const urls=bodyParts(message.payload).flatMap(text=>[...text.matchAll(/https:\/\/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{15,})(?:\/[^\s<>"']*)?/g)].filter(m=>/usp=meet_tnfm_email/i.test(m[0])).map(m=>m[1]));
   return [...new Set(urls)].map(fileId=>({fileId,messageId:message.id}));
 }
-export async function collectReceipts(getJson,previous={},{historical=false}={}){
-  const receipts={...previous};let pageToken='';let pages=0;
+async function hydrateTextParts(getJson,message,payload){if(!payload)return;const body=payload.body;if(['text/plain','text/html'].includes(payload.mimeType)&&body?.attachmentId&&!body.data){const value=await getJson('https://gmail.googleapis.com/gmail/v1/users/me/messages/'+encodeURIComponent(message.id)+'/attachments/'+encodeURIComponent(body.attachmentId));if(value?.data)body.data=value.data;}for(const part of arr(payload.parts))await hydrateTextParts(getJson,message,part);}
+export async function collectReceipts(getJson,previous={},{historical=false,diagnostics={}}={}){
+  const receipts={...previous};let pageToken='';let pages=0;Object.assign(diagnostics,{pages:0,matched:0,cached:0,verifiedMessages:0,rejected:0,readFailures:0});
   do{
     if(++pages>100)throw Error('Limite seguro de paginação atingido; auditoria incompleta, nenhum resultado total certificado.');
     const params=new URLSearchParams({q:historical?GMAIL_HISTORY_QUERY:GMAIL_NOTES_QUERY,maxResults:'100',includeSpamTrash:'true'});if(pageToken)params.set('pageToken',pageToken);
     const result=await getJson('https://gmail.googleapis.com/gmail/v1/users/me/messages?'+params);
+    diagnostics.pages=pages;diagnostics.matched+=arr(result.messages).length;
     const seen=new Set(Object.values(receipts));
     for(const m of arr(result.messages)){
-      if(!m.id||seen.has(m.id))continue;
-      const message=await getJson('https://gmail.googleapis.com/gmail/v1/users/me/messages/'+encodeURIComponent(m.id)+'?format=full');
-      for(const receipt of verifiedReceipt(message))receipts[receipt.fileId]=receipt.messageId;
+      if(!m.id)continue;if(seen.has(m.id)){diagnostics.cached++;continue;}
+      try{const message=await getJson('https://gmail.googleapis.com/gmail/v1/users/me/messages/'+encodeURIComponent(m.id)+'?format=full');
+        await hydrateTextParts(getJson,message,message.payload);
+        const verified=verifiedReceipt(message);if(verified.length)diagnostics.verifiedMessages++;else diagnostics.rejected++;
+        for(const receipt of verified)receipts[receipt.fileId]=receipt.messageId;
+      }catch(error){diagnostics.readFailures++;if(error?.code==='GMAIL_AUTH')throw error;}
     }
     pageToken=result.nextPageToken||'';
   }while(pageToken);
