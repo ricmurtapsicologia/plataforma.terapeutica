@@ -71,7 +71,7 @@ function showManage(id){
       <button class="btn secondary" type="button" data-action="agenda-payment-v330" data-id="${esc(a.id)}">${esc(paymentAction)} · ${esc(paymentLabel)}</button>
     </div><div class="small muted mt-8">Valor de referência: ${esc(money(p?.value||0))}</div></section>
     <section class="agenda-action-section agenda-danger-zone"><div class="section-label">Área destrutiva</div><div class="flex gap-8 wrap">
-      <button class="btn danger" type="button" data-action="agenda-delete-request-v330" data-id="${esc(a.id)}">Excluir agendamento</button>
+      ${(data.settings||[]).some(x=>x.kind==='clinical-owner-archive-v1'&&x.targetStore==='appointments'&&x.targetId===a.id)?'<span class="badge">Arquivamento autorizado · histórico preservado</span>':`<button class="btn danger" type="button" data-action="clinical-archive-request-v407" data-store="appointments" data-id="${esc(a.id)}">Arquivar sessão com senha</button>`}
     </div></section>`,
     `<button class="btn secondary" type="button" data-action="close-modal">Fechar</button>`,true);
 }
