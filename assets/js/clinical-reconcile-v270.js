@@ -292,20 +292,35 @@ export async function reconcileGemini({quiet=true,force=false,reason='automatic'
       catalog=catalogBefore;
       modal('Prontuários ausentes — auditoria privada',`<p class="muted">Somente sessões identificadas sem prontuário substancial e com vínculo seguro. Nenhum registro foi alterado. ${pendingReview} fonte(s) precisam de revisão separada.</p>${auditRows.length?auditRows.map(r=>`<div class="gemini-queue-row"><strong>${esc(r.patient)}</strong><span>${esc(r.date.split('-').reverse().join('/'))} · ${esc(r.time)} · ${r.count} fonte(s)</span></div>`).join(''):'<div class="notice">Nenhuma ausência confirmada nesta varredura.</div>'}`,`<button class="btn secondary" data-action="close-modal">Fechar</button>`,true);return true;
     }
-    if(appointmentWrites.size||recordWrites.size){
-      if(shouldPauseForConflict()||[...appointmentWrites.values(),...recordWrites.values()].some(v=>patientIsIsolated(v.patientId)))throw Error('Estado de conciliação mudou durante processamento; nenhuma gravação clínica realizada.');
-      const batches=[];
-      if(appointmentWrites.size)batches.push({storeName:'appointments',values:[...appointmentWrites.values()]});
-      if(recordWrites.size)batches.push({storeName:'records',values:[...recordWrites.values()]});
-      const previous=globalThis.__rmSyncApplying;globalThis.__rmSyncApplying=true;
-      try{await bulkPutEncryptedAtomic(batches,runtime.key,{verify:true,preserveExistingRecords:true})}finally{globalThis.__rmSyncApplying=previous}
-      if(appointmentWrites.size)data.appointments=appointments;
-      if(recordWrites.size)data.records=records;
-      document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'records',kind:'gemini-materialize-v270',at:nowISO(),appointments:appointmentWrites.size,records:recordWrites.size,verified:true}}));
+    let savedAppointments=0,savedRecords=0,failedGroups=0;
+    const groupsByAppointment=new Map();
+    function groupFor(id){if(!groupsByAppointment.has(id))groupsByAppointment.set(id,{appointments:[],records:[]});return groupsByAppointment.get(id);}
+    for(const a of appointmentWrites.values())groupFor(a.id).appointments.push(a);
+    for(const r of recordWrites.values())groupFor(r.appointmentId||r.id).records.push(r);
+    const scanKey=runtime.key;
+    function mergeVerified(store,values){const current=[...arr(data[store])];for(const value of values){const i=current.findIndex(x=>x.id===value.id);if(i>=0)current[i]=value;else current.push(value);}data[store]=current;}
+    for(const [sessionId,group] of groupsByAppointment){
+      const values=[...group.appointments,...group.records];
+      const batches=Object.entries(group).filter(([,v])=>v.length).map(([storeName,values])=>({storeName,values}));
+      try{
+        if(runtime.locked||runtime.integrityBlocked||runtime.key!==scanKey||!runtime.dataReady||globalThis.__rmSyncApplying||shouldPauseForConflict()||values.some(v=>patientIsIsolated(v.patientId)))throw Error('Cofre ou sessão em conflito; recuperação individual suspensa.');
+        // A unique source/session is atomic; one conflicting group must not cancel unrelated patients.
+        const prior=globalThis.__rmSyncApplying;globalThis.__rmSyncApplying=true;
+        try{await bulkPutEncryptedAtomic(batches,scanKey,{verify:true,preserveExistingRecords:true});}finally{globalThis.__rmSyncApplying=prior;}
+        mergeVerified('appointments',group.appointments);mergeVerified('records',group.records);
+        savedAppointments+=group.appointments.length;savedRecords+=group.records.length;
+      }catch(error){
+        failedGroups++;
+        const ids=new Set(values.flatMap(v=>[v.id,v.gemini?.fileId,v.source?.fileId,...arr(v.gemini?.fileIds),...arr(v.source?.fileIds)]).filter(Boolean));
+        for(const item of arr(catalog.items))if(item.appointmentId===sessionId||ids.has(item.fileId)||ids.has(item.recordId))upsertItem({...item,status:'write_failed',reason:'Gravação individual não confirmada: '+String(error?.message||'conflito de persistência')});
+      }
+    }
+    if(savedAppointments||savedRecords){
+      document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'records',kind:'gemini-materialize-v270',at:nowISO(),appointments:savedAppointments,records:savedRecords,verified:true}}));
       window.__rmRender?.();
     }
 
-    catalog.lastScanAt=nowISO();catalog.lastError='';await saveCatalog();emit('connected',`${files.length} arquivo(s) catalogado(s); ${candidates.length} processado(s); gravação verificada.`);decorateAll();if(!quiet){const unresolved=arr(catalog.items).filter(i=>['review','ready','write_failed'].includes(i.status)).length;modal('Recuperação de prontuários pelo Gmail',`<p>Mensagens encontradas: ${catalog.receiptDiagnostics?.matched||0}. Fontes Gmail autenticadas: ${catalog.filesSeen}. Documentos consultados: ${candidates.length}. Mensagens rejeitadas ou não lidas: ${(catalog.receiptDiagnostics?.rejected||0)+(catalog.receiptDiagnostics?.readFailures||0)}.</p><p>Sessões atualizadas ou recuperadas: ${appointmentWrites.size}. Prontuários novos gravados e relidos: ${recordWrites.size}.</p><p>Fontes pendentes de revisão ou leitura: ${unresolved}. Prontuários existentes preservados. Sincronização remota ainda deve ser confirmada.</p>`,`<button class="btn secondary" data-action="close-modal">Fechar</button>${unresolved?'<button class="btn" data-action="gemini-review-hub-v270">Revisar identidades</button>':''}`,true);}return true;
+    catalog.lastScanAt=nowISO();catalog.lastError=failedGroups?`${failedGroups} grupo(s) não gravado(s) ou não verificado(s); outras sessões foram processadas separadamente.`:'';await saveCatalog();emit(failedGroups?'error':'connected',`${files.length} arquivo(s) catalogado(s); ${candidates.length} processado(s); ${savedRecords} prontuário(s) com gravação verificada. ${catalog.lastError}`);decorateAll();if(!quiet){const unresolved=arr(catalog.items).filter(i=>['review','ready','write_failed'].includes(i.status)).length;modal('Recuperação de prontuários pelo Gmail',`<p>Mensagens encontradas: ${catalog.receiptDiagnostics?.matched||0}. Fontes Gmail autenticadas: ${catalog.filesSeen}. Documentos consultados: ${candidates.length}. Mensagens rejeitadas ou não lidas: ${(catalog.receiptDiagnostics?.rejected||0)+(catalog.receiptDiagnostics?.readFailures||0)}.</p><p>Sessões atualizadas ou recuperadas: ${savedAppointments}. Prontuários novos gravados e relidos: ${savedRecords}. Grupos com gravação não confirmada: ${failedGroups}.</p><p>Fontes pendentes de revisão ou leitura: ${unresolved}. Prontuários existentes preservados. Sincronização remota ainda deve ser confirmada.</p>`,`<button class="btn secondary" data-action="close-modal">Fechar</button>${unresolved?'<button class="btn" data-action="gemini-review-hub-v270">Revisar identidades</button>':''}`,true);}return true;
   }catch(error){
     const message=String(error?.message||error);
     const diagnostics=catalog.receiptDiagnostics;const seen=catalog.filesSeen;catalog=catalogBefore;if(diagnostics){catalog.receiptDiagnostics=diagnostics;catalog.filesSeen=Math.max(Number(catalog.filesSeen)||0,Number(seen)||0);}catalog.lastError=message;catalog.lastScanAt=nowISO();await saveCatalog().catch(()=>{});emit('error',message);if(!quiet)toast(message,'error');return false;
