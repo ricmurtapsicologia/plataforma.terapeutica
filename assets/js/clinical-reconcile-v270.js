@@ -1,6 +1,6 @@
 import {data,runtime,preferences,selectedPatient,nowISO} from './state.js';
 import {encryptJson,decryptJson} from './crypto.js';
-import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById} from './database.js';
+import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById,isDurableClinicalValue} from './database.js';
 import {toast,esc,modal,closeModal} from './ui.js';
 import {normalizeIdentity,participantLabels,learnAliasesFromDocuments,identifyPatientFromDocument} from './gemini-identity-v270.mjs';
 import {transcriptEvidence,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,transcriptSeconds,groupTranscriptFragments} from './clinical-source-precedence-v401.mjs';
@@ -146,7 +146,7 @@ async function applyPrivateScheduleExclusions(rules){
       const related=['notes','formulations','goals','tasks','materials','documents','payments','consents','communications'].some(s=>arr(data[s]).some(linked));
       const protectedIds=new Set(arr(rule.protectedCalendarEventIds));
       const deterministic=await globalThis.__rmGoogleCalendar?.eventIdFor?.(a.id);
-      if(clinical||related||a.sessionStartedAt||a.sessionEndedAt||a.clinicalSessionState==='Encerrada'||a.clinicalSessionState==='Em atendimento'||a.paymentReconciled||a.gemini?.fileId||a.source?.type==='google-meet-gemini'||protectedIds.has(a.calendarEventId)||protectedIds.has(deterministic)){blocked++;continue}
+      if(isDurableClinicalValue('appointments',a)||clinical||related||a.sessionStartedAt||a.sessionEndedAt||a.clinicalSessionState==='Encerrada'||a.clinicalSessionState==='Em atendimento'||a.paymentReconciled||a.gemini?.fileId||a.source?.type==='google-meet-gemini'||protectedIds.has(a.calendarEventId)||protectedIds.has(deterministic)){blocked++;continue}
       const at=nowISO(),id='private-invalid-agenda-slot-v1:'+a.id;
       if(!arr(data.settings).some(s=>s.id===id)){
         const backup={id,kind:'private-invalid-agenda-slot-v1',previousAppointment:a,createdAt:at,updatedAt:at};
@@ -181,6 +181,7 @@ async function applyPrivateSourceExclusions(){
     const linked=arr(data.appointments).filter(a=>a.gemini?.fileId===spec.fileId||a.source?.fileId===spec.fileId||a.id==='gmappt_'+spec.fileId);
     if(found.length>1||linked.length>1)throw Error('Exclusão requer revisão: vínculo não único.');
     const record=found[0],appt=linked[0];
+    if(isDurableClinicalValue('records',record)||isDurableClinicalValue('appointments',appt)){upsertItem({fileId:spec.fileId,status:'review',reason:'Exclusão antiga bloqueada: registro clínico consolidado preservado.'});continue;}
     if(record&&(record.status!=='Rascunho IA'||record.source?.type!=='google-meet-gemini'||record.date!==spec.date))throw Error('Exclusão bloqueada: registro não é rascunho Gemini da data confirmada.');
     if(appt&&(appt.date!==spec.date||appt.time!==spec.time||appt.sessionStartedAt||appt.sessionEndedAt||appt.clinicalSessionState==='Encerrada'||appt.clinicalSessionState==='Em atendimento'))throw Error('Exclusão bloqueada: sessão real ou data/horário divergente.');
     if(record&&appt&&(record.appointmentId!==appt.id||record.patientId!==appt.patientId))throw Error('Exclusão bloqueada: vínculo clínico divergente.');
