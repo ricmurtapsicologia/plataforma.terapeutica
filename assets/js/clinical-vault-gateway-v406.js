@@ -1,5 +1,5 @@
-import {runtime,selectedPatient,APP_VERSION} from './state.js';
-import {exportRawDatabase,isRetiredSyntheticPatient,sameLocalSnapshot} from './database.js';
+import {data,runtime,selectedPatient,APP_VERSION} from './state.js';
+import {exportRawDatabase,isRetiredSyntheticPatient,sameLocalSnapshot,authorizeClinicalArchive} from './database.js';
 import {decryptJson} from './crypto.js';
 import {loadWorkspaceAuthorization,GMAIL_READ_SCOPE,GMAIL_SEND_SCOPE} from './google-workspace-token-v260.js';
 import {modal,esc,toast} from './ui.js';
@@ -69,4 +69,22 @@ document.addEventListener('click',async event=>{
   else if(action==='vault-gateway-mail-v406')await sendAudit();
   else await showAudit(action==='vault-gateway-patient-v406');
  }catch(error){toast(String(error?.message||'Falha de auditoria.'),'error');}finally{busy=false;}
+},true);
+
+let archiveBusy=false;
+document.addEventListener('click',async event=>{
+ const el=event.target.closest?.('[data-action]'),action=el?.dataset.action;
+ if(!['clinical-archive-request-v407','clinical-archive-confirm-v407'].includes(action))return;
+ event.preventDefault();event.stopImmediatePropagation();if(!event.isTrusted||archiveBusy)return;
+ const store=el.dataset.store,id=el.dataset.id;
+ if(!['records','appointments'].includes(store)||!id)return;
+ const target=(data[store]||[]).find(x=>x.id===id);
+ if(!target){toast('Registro não localizado.','error');return;}
+ if(action==='clinical-archive-request-v407'){
+  modal('Arquivamento clínico protegido','<p>O registro original permanecerá no cofre e no histórico. Esta operação acrescenta uma autorização cifrada de arquivamento, sem apagar a evidência de atendimento.</p><p><strong>'+esc(target.date||'')+' · '+esc(target.time||'')+'</strong></p><div class="field"><label for="rm-clinical-archive-reason">Justificativa</label><textarea id="rm-clinical-archive-reason" class="textarea" maxlength="1000"></textarea></div><div class="field mt-12"><label for="rm-clinical-archive-password">Senha do cofre</label><input id="rm-clinical-archive-password" class="input" type="password" autocomplete="current-password"></div>','<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn danger" data-action="clinical-archive-confirm-v407" data-store="'+esc(store)+'" data-id="'+esc(id)+'">Autorizar arquivamento</button>',true);return;
+ }
+ const field=document.getElementById('rm-clinical-archive-password'),reason=document.getElementById('rm-clinical-archive-reason')?.value||'';
+ let password=field?.value||'';if(field)field.value='';archiveBusy=true;el.disabled=true;
+ try{const saved=await authorizeClinicalArchive(store,id,password,reason);password='';if(!data.settings.some(x=>x.id===saved.id))data.settings.push(saved);document.querySelector('#modal-root [data-action="close-modal"]')?.click();window.__rmRender?.();toast('Autorização de arquivamento gravada e conferida; original preservado.','success');}
+ catch(error){toast(String(error?.message||'Arquivamento não autorizado.'),'error');}finally{password='';archiveBusy=false;el.disabled=false;}
 },true);
