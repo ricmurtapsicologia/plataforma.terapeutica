@@ -16,3 +16,12 @@ export function meaningfulCount(snapshot){return ['patients','appointments','rec
 export function vaultFingerprint(snapshot){const v=snapshot?.meta?.vault;return v?`${v.salt||''}:${v.iterations||''}:${v.version||''}`:''}
 export function parseConflictKey(key){const sep=String(key||'').indexOf(':');return sep<1?null:{store:key.slice(0,sep),id:key.slice(sep+1)}}
 export function forceState(target,source,key,storeNames,{touchAt=''}={}){const p=parseConflictKey(key);if(!p||!storeNames.includes(p.store)||!p.id)return false;const existing=latestTombstones(target).get(key),incoming=latestTombstones(source).get(key);if(p.store==='records'){const protectedRow=(target.stores.records||[]).find(r=>r.id===p.id&&r.protectedFinal)||(source.stores.records||[]).find(r=>r.id===p.id&&r.protectedFinal);if(protectedRow){target.stores.records=[...(target.stores.records||[]).filter(r=>r.id!==p.id),protectedRow];target.meta.syncTombstones=(target.meta.syncTombstones||[]).filter(t=>tombstoneKey(t)!==key);return true}}if(permanent(existing)||permanent(incoming)){const keep=newerTombstone(incoming||{},existing)?incoming:existing;target.stores[p.store]=(target.stores[p.store]||[]).filter(x=>x?.id!==p.id);target.meta.syncTombstones=(target.meta.syncTombstones||[]).filter(t=>tombstoneKey(t)!==key);target.meta.syncTombstones.push(keep);return true}target.stores[p.store]=(target.stores[p.store]||[]).filter(x=>x?.id!==p.id);target.meta.syncTombstones=(target.meta.syncTombstones||[]).filter(t=>!(t.storeName===p.store&&t.id===p.id));const s=entityState(source,p.store,p.id);if(s.kind==='r'&&s.row)target.stores[p.store].push({...s.row,...(touchAt?{updatedAt:touchAt}:{})});else if(s.kind==='d'&&s.tomb)target.meta.syncTombstones.push({...s.tomb,...(touchAt?{deletedAt:touchAt}:{})});return true}
+
+export function isolatePaymentConflicts(local,remote,keys,stores){
+ if(!keys.length||keys.some(k=>parseConflictKey(k)?.store!=='payments'))return null;
+ const localTombs=latestTombstones(local),remoteTombs=latestTombstones(remote);
+ for(const k of keys){const {id}=parseConflictKey(k);if(localTombs.has(k)||remoteTombs.has(k)||entityState(local,'payments',id).kind!=='r'||entityState(remote,'payments',id).kind!=='r')return null;}
+ const merged=mergeSnapshots(local,remote,stores),localResult=structuredClone(merged),remoteResult=structuredClone(merged);
+ for(const k of keys){forceState(localResult,local,k,stores);forceState(remoteResult,remote,k,stores);}
+ return {localResult,remoteResult};
+}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {transcriptEvidence,evidenceRank,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,calendarCanMove,transcriptSeconds,groupTranscriptFragments,selectPrivateRecoveryAppointment} from '../assets/js/clinical-source-precedence-v401.mjs';
+import {transcriptEvidence,evidenceRank,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,calendarCanMove,transcriptSeconds,groupTranscriptFragments,selectPrivateRecoveryAppointment,selectPrivateRecoveryRecord} from '../assets/js/clinical-source-precedence-v401.mjs';
 import {transitionAttendance} from '../assets/js/agenda-domain-v330.mjs';
 const at='2026-01-15T22:00:00Z',entry={patientId:'p-synthetic',fileId:'test-file',meetingDate:'2026-01-15',meetingTime:'19:00'};
 const a={id:'a',patientId:entry.patientId,date:entry.meetingDate,time:'19:00',status:'Cancelada',attendanceStatus:'Desmarcou'};
@@ -61,3 +61,11 @@ console.log('CLINICAL_TRANSCRIPT_FRAGMENT_REGRESSION_PASS');
 const recoverSpec={date:entry.meetingDate,time:'19:02',sourceFileId:entry.fileId};const nearRecovery={...a,status:'Realizada',attendanceStatus:'Presente'};assert.equal(selectPrivateRecoveryAppointment(entry.patientId,recoverSpec,[nearRecovery]).id,'a');assert.equal(selectPrivateRecoveryAppointment(entry.patientId,recoverSpec,[nearRecovery,{...nearRecovery,id:'b',time:'19:20'}]),null);assert.equal(selectPrivateRecoveryAppointment(entry.patientId,recoverSpec,[{...nearRecovery,gemini:{fileId:'other'}}]),null);assert.equal(selectPrivateRecoveryAppointment(entry.patientId,recoverSpec,[{...nearRecovery,gemini:{fileId:entry.fileId}}]).id,'a');assert.equal(selectPrivateRecoveryAppointment(entry.patientId,recoverSpec,[{...nearRecovery,patientId:'other',gemini:{fileId:entry.fileId}}]),null);
 
 const grouped={...promoted,gemini:{...promoted.gemini,fileIds:[entry.fileId,'later']}};assert.equal(resolveTranscriptAppointment({...entry,fileId:'later'},[grouped],[{id:'r',patientId:entry.patientId,date:entry.meetingDate,appointmentId:grouped.id,source:{fileId:entry.fileId,fileIds:[entry.fileId,'later']}}]).appointment.id,grouped.id);
+
+const recSpec={date:entry.meetingDate,sourceFileId:'test-file'};
+const otherSession={id:'other-session',patientId:entry.patientId,date:entry.meetingDate,appointmentId:'another',text:'Outro atendimento'};
+assert.deepEqual(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[otherSession]),{record:null});
+const sameSession={...otherSession,id:'existing',appointmentId:'a',source:{fileId:'test-file'}};
+assert.equal(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[otherSession,sameSession]).record.id,'existing');
+assert.equal(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[{...sameSession,patientId:'other'}]).review,true);
+assert.equal(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[{...otherSession,appointmentId:''}]).review,true);

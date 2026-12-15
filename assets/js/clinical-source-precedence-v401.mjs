@@ -106,3 +106,14 @@ export function selectPrivateRecoveryAppointment(patientId,spec,appointments){
  const near=all.filter(a=>eligible(a)&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-target)<=45*60000);
  return near.length===1&&!sourceId(near[0])?near[0]:null;
 }
+
+export function selectPrivateRecoveryRecord(patientId,spec,appointment,records){
+ const all=arr(records),source=String(spec?.sourceFileId||'');
+ const bySource=all.filter(r=>r.source?.fileId===source||arr(r.source?.fileIds).includes(source)||r.id==='gmrec_'+source);
+ if(bySource.some(r=>r.patientId!==patientId||r.date!==spec.date||!strictRecordMatch(r,appointment)))return {review:true};
+ const linked=all.filter(r=>r.patientId===patientId&&strictRecordMatch(r,appointment));
+ if(linked.length>1||linked.some(r=>r.date!==spec.date||(r.source?.fileId&&r.source.fileId!==source&&!arr(r.source?.fileIds).includes(source))))return {review:true};
+ const unlinked=all.filter(r=>r.patientId===patientId&&r.date===spec.date&&!r.appointmentId&&!r.clinicalSessionId);
+ if(unlinked.length)return {review:true};
+ return {record:linked[0]||null};
+}

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><title>P0 Browser Persistence</title></head><body><pre id="result">PENDING</pre><script type="module">
-import {createVault,bulkPutEncryptedAtomic,getDecryptedById,deleteDatabase,exportRawDatabase,importRawDatabase,putEncrypted,reconcileValidatedSnapshots} from '../assets/js/database.js';
+import {createVault,bulkPutEncryptedAtomic,getDecryptedById,deleteDatabase,exportRawDatabase,importRawDatabase,putEncrypted,reconcileValidatedSnapshots,clearStore,clearAll} from '../assets/js/database.js';
 import {runtime,STORE_NAMES} from '../assets/js/state.js';
 import {encryptJson} from '../assets/js/crypto.js';
 import {buildBaseline,conflictKeys,mergeSnapshots} from '../assets/js/sync-merge-v260.mjs';
@@ -38,6 +38,8 @@ try{
   await importRawDatabase(merged,{expectedLocal:deviceA});
   if((await getDecryptedById('appointments',appointment.id,key))?.status!=='Realizada')throw Error('Calendar reverted confirmed attendance');
   if((await getDecryptedById('payments',payment.id,key))?.value!==123||(await getDecryptedById('payments',secondPayment.id,key))?.value!==456)throw Error('Two-device payment readback diverged');
-  out.textContent='P0_BROWSER_PERSISTENCE_PASS';
+  for(const action of [()=>clearStore('payments'),()=>clearAll(),()=>deleteDatabase()]){let blocked=false;try{await action()}catch{blocked=true}if(!blocked)throw Error('Destructive clinical or financial bulk cleanup was not blocked')}
+ if((await getDecryptedById('payments',payment.id,key))?.value!==123)throw Error('Payment changed after blocked cleanup');
+ out.textContent='P0_BROWSER_PERSISTENCE_PASS';
 }catch(error){out.textContent=`P0_BROWSER_PERSISTENCE_FAIL: ${error?.name||'Error'}: ${error?.message||error}`;document.documentElement.dataset.failed='1'}
 </script></body></html>

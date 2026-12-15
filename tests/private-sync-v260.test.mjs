@@ -23,3 +23,13 @@ assert.equal(clocksEqual(remote,remote,STORES),true);
 console.log('private-sync-v260: 9 assertions passed');
 
 const noBaseA=snap([], [{id:'shared',updatedAt:'2026-08-10T10:00:00Z'}]);const noBaseB=snap([], [{id:'shared',updatedAt:'2026-08-10T11:00:00Z'}]);assert.deepEqual(conflictKeys(noBaseA,noBaseB,{},STORES),['appointments:shared']);const tieA=snap([], [{id:'shared',updatedAt:'2026-08-10T10:00:00Z',encrypted:{data:'a'}}]);const tieB=snap([], [{id:'shared',updatedAt:'2026-08-10T10:00:00Z',encrypted:{data:'b'}}]);assert.deepEqual(conflictKeys(tieA,tieB,{},STORES),['appointments:shared']);
+
+import {isolatePaymentConflicts} from '../assets/js/sync-merge-v260.mjs';
+const pLocal={meta:{syncTombstones:[]},stores:{payments:[{id:'p-conflict',updatedAt:'2099-01-01'}],records:[{id:'new-record',updatedAt:'2099-01-01'}]}};
+const pRemote={meta:{syncTombstones:[]},stores:{payments:[{id:'p-conflict',updatedAt:'2099-01-02'}],records:[]}};
+const partition=isolatePaymentConflicts(pLocal,pRemote,['payments:p-conflict'],['payments','records']);
+assert.equal(partition.localResult.stores.payments[0].updatedAt,'2099-01-01');
+assert.equal(partition.remoteResult.stores.payments[0].updatedAt,'2099-01-02');
+assert.equal(partition.remoteResult.stores.records[0].id,'new-record');
+assert.equal(isolatePaymentConflicts(pLocal,pRemote,['records:new-record'],['payments','records']),null);
+assert.equal(isolatePaymentConflicts(pLocal,{...pRemote,meta:{syncTombstones:[{storeName:'payments',id:'p-conflict',deletedAt:'2099-01-03'}]}},['payments:p-conflict'],['payments','records']),null);
