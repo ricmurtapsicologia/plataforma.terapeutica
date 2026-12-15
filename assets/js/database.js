@@ -127,6 +127,8 @@ export async function sanitizeRetiredPatientSnapshot(snapshot,key){
    if(value?.id!==row.id)throw Error('Identidade cifrada de paciente inconsistente.');
    if(isRetiredSyntheticPatient(value)){ids.add(row.id);matchedIds.add(row.id);matched++}
  }
+ // Never remove a patient or any linked data when a durable clinical row exists.
+ for(const name of ['records','appointments','payments'])for(const row of snapshot.stores[name]||[]){if(ids.has(row.patientId)&&(row.protectedFinal||row.protectedDurable)){ids.delete(row.patientId);matchedIds.delete(row.patientId);}}
  if(!ids.size)return{snapshot,removed:0,patientIds:[]};
  const next={...snapshot,meta:{...snapshot.meta},stores:{...snapshot.stores}};
  let tombs=Array.isArray(snapshot.meta.syncTombstones)?[...snapshot.meta.syncTombstones]:[];
@@ -135,7 +137,7 @@ export async function sanitizeRetiredPatientSnapshot(snapshot,key){
    if(name!=='patients'&&!RETIRED_LINK_STORES.has(name))continue;
    next.stores[name]=(snapshot.stores[name]||[]).filter(row=>{
       const hit=name==='patients'?ids.has(row.id):ids.has(row.patientId);
-      if(hit){if(name==='records'&&row.protectedFinal)throw Error('Limpeza suspensa: prontuário validado vinculado a cadastro de teste.');removed++;tombs=withDeletedTombstone(tombs,name,row.id,true)}
+      if(hit){if(row.protectedFinal||row.protectedDurable)throw Error('Limpeza suspensa: registro consolidado vinculado a cadastro de teste.');removed++;tombs=withDeletedTombstone(tombs,name,row.id,true)}
       return !hit;
    });
  }
@@ -177,21 +179,27 @@ function validatedRecordUnchanged(before,after){
  return stable(strip(before))===stable(strip(after))&&old.every((a,i)=>stable(a)===stable(next[i]));
 }
 async function rawRecord(store,id){const db=await openDatabase(),tx=db.transaction(store,'readonly'),done=txDone(tx),row=await requestAsPromise(tx.objectStore(store).get(id));await done;return row||null}
-const DURABLE_STORES=new Set(['records','appointments','payments']);
+const DURABLE_STORES=new Set(['records','appointments','payments','settings']);
+const isClinicalArchive=v=>v?.kind==='clinical-owner-archive-v1';
+const present=v=>['Presente','Compareceu'].includes(v?.attendanceStatus);
 export function isDurableClinicalValue(store,value){
  if(!value)return false;
+ if(store==='settings')return isClinicalArchive(value);
  if(store==='records')return isValidatedRecord(value)||(!isPlaceholderRecord(value)&&Boolean(String(value.text||'').trim()));
- if(store==='appointments')return evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
+ if(store==='appointments')return present(value)||evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
  if(store==='payments')return value.status==='Pago';
  return false;
 }
 async function protectValidatedWrite(store,value,key){
  if(!DURABLE_STORES.has(store))return undefined;
  const raw=await rawRecord(store,value.id);
+ if(store==='settings'&&isClinicalArchive(value))throw Error('Arquivamento clínico exige reautenticação individual.');
  if(raw){const before=await decryptJson(key,raw.encrypted,store+':'+value.id);
+  if(store==='settings'&&isClinicalArchive(before))throw Error('Registro de arquivamento clínico imutável.');
   if(store==='records'&&!validatedRecordUnchanged(before,value))throw Error('Prontuário validado é imutável. Acrescente um adendo.');
   if(store==='records'&&isDurableClinicalValue(store,before)&&!isDurableClinicalValue(store,value))throw Error('Prontuário existente não pode retornar a vazio ou marcador.');
-  if(store==='appointments'&&((evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
+  if(store==='appointments'&&((present(before)&&(!present(value)||value.status==='Cancelada'))||(evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
+  if(store==='appointments'&&(present(before)||evidenceRank(before)>=2)&&['patientId','date','time'].some(k=>before[k]&&String(before[k])!==String(value[k]||'')))throw Error('Sessão realizada não pode ser remarcada ou reatribuída automaticamente.');
   if(store==='payments'&&before.status==='Pago'&&value.status!=='Pago')throw Error('Pagamento confirmado não pode ser revertido automaticamente.');
  }
  return raw;
@@ -353,7 +361,7 @@ async function deleteUnvalidatedRecord(storeName,id,expected,permanent){
  tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete');
 }
 export async function clearStore(storeName){
- if(['records','patients','appointments','payments'].includes(storeName))throw Error('Limpeza em massa de histórico clínico ou financeiro bloqueada.');
+ if(['records','patients','appointments','payments','settings'].includes(storeName))throw Error('Limpeza em massa de histórico clínico ou financeiro bloqueada.');
   assertMutationAllowed();
   const db=await openDatabase(),readTx=db.transaction(storeName,'readonly'),readDone=txDone(readTx),rows=await requestAsPromise(readTx.objectStore(storeName).getAll());await readDone;
   const tx=db.transaction(storeName,'readwrite'),done=txDone(tx);tx.objectStore(storeName).clear();await done;for(const row of rows)await recordTombstone(storeName,row.id);notifyChange(storeName,'','clear');
@@ -364,11 +372,49 @@ export async function exportRawDatabase(){const db=await openDatabase(),names=ST
 export function sameLocalSnapshot(a,b){const rows=(s,n)=>[...(s.stores?.[n]||[])].sort((x,y)=>String(x.id).localeCompare(String(y.id)));const tombs=s=>[...(s.meta?.syncTombstones||[])].sort((x,y)=>stable(x).localeCompare(stable(y)));return STORE_NAMES.every(n=>stable(rows(a,n))===stable(rows(b,n)))&&stable(a.meta?.vault||null)===stable(b.meta?.vault||null)&&stable(tombs(a))===stable(tombs(b))}
 export async function importRawDatabase(payload,{expectedLocal=null}={}){
   if(!['rm-local-backup','rmvault-indexed'].includes(payload?.format)||!payload.meta?.vault||!payload.stores)throw new Error('Backup incompatível.');
-  const current=await getMeta('vault');const localRaw=await exportRawDatabase();if(expectedLocal&&!sameLocalSnapshot(expectedLocal,localRaw))throw Error('Dados locais mudaram durante a sincronização; nova tentativa necessária.');if((localRaw.stores.records||[]).length){if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||current.verifier!==payload.meta.vault.verifier)throw Error('Restauração bloqueada para preservar prontuários existentes.');const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);const incoming=new Map((payload.stores.records||[]).map(r=>[r.id,r]));for(const row of local.stores.records.filter(r=>r.protectedFinal)){const next=incoming.get(row.id);if(next){const before=await decryptJson(runtime.key,row.encrypted,'records:'+row.id),after=await decryptJson(runtime.key,next.encrypted,'records:'+row.id);if(!validatedRecordUnchanged(before,after)){if(validatedRecordUnchanged(after,before)||!isValidatedRecord(after))incoming.set(row.id,row);else throw Error('Conflito entre prontuários validados: restauração bloqueada.')}}else incoming.set(row.id,row)}payload={...payload,stores:{...payload.stores,records:[...incoming.values()]}};payload=await annotateValidatedRecords(payload,runtime.key);}
+  const current=await getMeta('vault');const localRaw=await exportRawDatabase();if(expectedLocal&&!sameLocalSnapshot(expectedLocal,localRaw))throw Error('Dados locais mudaram durante a sincronização; nova tentativa necessária.');if((localRaw.stores.records||[]).length){if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||stable(current.verifier)!==stable(payload.meta.vault.verifier))throw Error('Restauração bloqueada para preservar prontuários existentes.');const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);const incoming=new Map((payload.stores.records||[]).map(r=>[r.id,r]));for(const row of local.stores.records.filter(r=>r.protectedFinal)){const next=incoming.get(row.id);if(next){const before=await decryptJson(runtime.key,row.encrypted,'records:'+row.id),after=await decryptJson(runtime.key,next.encrypted,'records:'+row.id);if(!validatedRecordUnchanged(before,after)){if(validatedRecordUnchanged(after,before)||!isValidatedRecord(after))incoming.set(row.id,row);else throw Error('Conflito entre prontuários validados: restauração bloqueada.')}}else incoming.set(row.id,row)}payload={...payload,stores:{...payload.stores,records:[...incoming.values()]}};payload=await annotateValidatedRecords(payload,runtime.key);}
+  // Last line of defense: even a supposedly reconciled snapshot cannot discard or regress a durable local value.
+  if((localRaw.stores.records||[]).length||(localRaw.stores.appointments||[]).length||(localRaw.stores.payments||[]).length){
+   if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||stable(current.verifier)!==stable(payload.meta.vault.verifier))throw Error('Importação bloqueada: base clínica ou financeira existente pertence a outro cofre.');
+   const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);
+   for(const store of DURABLE_STORES){const nextRows=new Map((payload.stores[store]||[]).map(r=>[r.id,r]));for(const row of local.stores[store]||[]){if(!row.protectedDurable&&!row.protectedFinal)continue;const next=nextRows.get(row.id);if(!next)throw Error('Importação bloqueada: registro consolidado ausente na versão recebida.');if(stable(row.encrypted)===stable(next.encrypted))continue;
+    const before=await decryptJson(runtime.key,row.encrypted,store+':'+row.id),after=await decryptJson(runtime.key,next.encrypted,store+':'+row.id);
+    if(!isDurableClinicalValue(store,after))throw Error('Importação bloqueada: regressão de registro consolidado.');
+    if(store==='settings'&&isClinicalArchive(before)){if(stable(before)!==stable(after))throw Error('Importação bloqueada: autorização de arquivamento divergente.');}
+    else if(store==='records'&&isValidatedRecord(before)){if(!validatedRecordUnchanged(before,after))throw Error('Importação bloqueada: prontuário validado divergente.');}
+    else{const decision=durableMergeDecision(store,before,after);if(decision==='conflict'||decision==='local')throw Error('Importação bloqueada: divergência ou regressão de registro consolidado.');}
+   }}
+  }
   if(!expectedLocal){for(const name of ['records','payments','appointments']){const incomingRows=new Map((payload.stores[name]||[]).map(r=>[r.id,r]));for(const row of localRaw.stores[name]||[]){const next=incomingRows.get(row.id);if(!next||stable(next.encrypted)!==stable(row.encrypted))throw Error('Restauração direta contém divergência clínica ou financeira. Use conciliação segura para preservar os dados existentes.')}}}
-  if(runtime.key&&current?.salt&&current.salt===payload.meta.vault.salt&&current.verifier===payload.meta.vault.verifier){const prior=await getMeta('syncTombstones');const combined={...payload,meta:{...payload.meta,syncTombstones:[...(payload.meta.syncTombstones||[]),...(Array.isArray(prior)?prior.filter(t=>t.permanent===true):[])]}};payload=(await sanitizeRetiredPatientSnapshot(await annotateValidatedRecords(combined,runtime.key),runtime.key)).snapshot;}
-  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&currentVault.verifier===payload.meta.vault?.verifier;const currentRows=await Promise.all(names.filter(n=>n!=='meta').map(n=>requestAsPromise(tx.objectStore(n).getAll())));const checkedStores=Object.fromEntries(names.filter(n=>n!=='meta').map((n,i)=>[n,currentRows[i]]));if(!sameLocalSnapshot(localRaw,{stores:checkedStores,meta:{vault:currentVault,syncTombstones:currentTombs}})){tx.abort();await done.catch(()=>{});throw Error('Dados locais foram alterados durante a restauração; operação cancelada para preservar dados.')}const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const validatedIds=new Set([...DURABLE_STORES].flatMap(name=>(payload.stores[name]||[]).filter(row=>row.protectedFinal||row.protectedDurable).map(row=>tombKey(name,row.id))));const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()].filter(t=>!validatedIds.has(tombKey(t.storeName,t.id))));metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id))||row.protectedFinal||row.protectedDurable)store.put(row)}await done;
+  if(runtime.key&&current?.salt&&current.salt===payload.meta.vault.salt&&stable(current.verifier)===stable(payload.meta.vault.verifier)){const prior=await getMeta('syncTombstones');const combined={...payload,meta:{...payload.meta,syncTombstones:[...(payload.meta.syncTombstones||[]),...(Array.isArray(prior)?prior.filter(t=>t.permanent===true):[])]}};payload=(await sanitizeRetiredPatientSnapshot(await annotateValidatedRecords(combined,runtime.key),runtime.key)).snapshot;}
+  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&stable(currentVault.verifier)===stable(payload.meta.vault?.verifier);const currentRows=await Promise.all(names.filter(n=>n!=='meta').map(n=>requestAsPromise(tx.objectStore(n).getAll())));const checkedStores=Object.fromEntries(names.filter(n=>n!=='meta').map((n,i)=>[n,currentRows[i]]));if(!sameLocalSnapshot(localRaw,{stores:checkedStores,meta:{vault:currentVault,syncTombstones:currentTombs}})){tx.abort();await done.catch(()=>{});throw Error('Dados locais foram alterados durante a restauração; operação cancelada para preservar dados.')}const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const validatedIds=new Set([...DURABLE_STORES].flatMap(name=>(payload.stores[name]||[]).filter(row=>row.protectedFinal||row.protectedDurable).map(row=>tombKey(name,row.id))));const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()].filter(t=>!validatedIds.has(tombKey(t.storeName,t.id))));metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id))||row.protectedFinal||row.protectedDurable)store.put(row)}await done;
 }
 export async function rawStoreCounts(){const db=await openDatabase(),out={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){out[name]=0;continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);out[name]=await requestAsPromise(tx.objectStore(name).count());await done}return out}
 export async function dumpDecrypted(key){const out={};for(const name of STORE_NAMES)out[name]=await getAllDecrypted(name,key);return out}
 export async function deleteDatabase(){const counts=await rawStoreCounts();if(['records','appointments','payments','patients'].some(n=>counts[n]))throw Error('Exclusão do banco bloqueada: existem dados clínicos ou financeiros.');const db=await openDatabase();try{db.close()}catch{}dbPromise=null;return new Promise((resolve,reject)=>{const req=indexedDB.deleteDatabase(DB_NAME);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Feche outras abas antes de excluir os dados locais.'))})}
+
+// Deliberate logical archive only. Original clinical evidence is never removed.
+export async function authorizeClinicalArchive(store,id,password,reason){
+ assertMutationAllowed();
+ if(!['records','appointments'].includes(store)||!id||runtime.locked||!runtime.key||!runtime.dataReady)throw Error('Cofre ou registro indisponível.');
+ const explanation=String(reason||'').trim();if(explanation.length<10||explanation.length>1000)throw Error('Informe justificativa entre 10 e 1000 caracteres.');
+ if(typeof password!=='string'||!password)throw Error('Confirme a senha do cofre.');
+ const key=runtime.key,vault=await getMeta('vault'),original=await rawRecord(store,id);
+ if(!vault||!original)throw Error('Cofre ou registro não localizado.');
+ const candidate=await deriveKey(password,b64ToBytes(vault.salt),vault.iterations||310000);
+ try{if(!await verifyKey(candidate,vault.verifier))throw Error()}catch{throw Error('Senha incorreta. Nenhum registro foi alterado.')}
+ if(runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Sessão de autenticação mudou.');
+ const target=await decryptJson(key,original.encrypted,store+':'+id);
+ if(target.id!==id)throw Error('Identidade clínica inconsistente.');
+ const at=new Date().toISOString(),eventId='clinical_archive_'+crypto.randomUUID();
+ const value={id:eventId,kind:'clinical-owner-archive-v1',targetStore:store,targetId:id,patientId:target.patientId||'',targetDate:target.date||'',targetTime:target.time||'',reason:explanation,authorizedAt:at,createdAt:at,updatedAt:at,retention:'original-retained'};
+ const encrypted=await encryptJson(key,value,'settings:'+eventId);
+ assertMutationAllowed();if(runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Cofre bloqueado antes da gravação.');
+ const db=await openDatabase(),tx=db.transaction(['meta',store,'settings'],'readwrite'),done=txDone(tx);
+ const savedVault=(await requestAsPromise(tx.objectStore('meta').get('vault')))?.value,prior=await requestAsPromise(tx.objectStore(store).get(id));
+ if(stable(savedVault)!==stable(vault)||stable(prior)!==stable(original)){tx.abort();await done.catch(()=>{});throw Error('Registro mudou durante a autorização. Nenhuma alteração realizada.')}
+ tx.objectStore('settings').add({id:eventId,patientId:value.patientId,updatedAt:at,encrypted,protectedDurable:true});await done;
+ const check=await getDecryptedById('settings',eventId,key);
+ if(stable(check)!==stable(value))throw Error('Falha de conferência do arquivamento.');
+ notifyChange('settings',eventId,'clinical-owner-archive');return check;
+}
