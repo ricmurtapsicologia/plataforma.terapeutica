@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><title>P0 Browser Persistence</title></head><body><pre id="result">PENDING</pre><script type="module">
-import {createVault,bulkPutEncryptedAtomic,getDecryptedById,deleteDatabase,exportRawDatabase,importRawDatabase,putEncrypted} from '../assets/js/database.js';
-import {runtime} from '../assets/js/state.js';
+import {createVault,bulkPutEncryptedAtomic,getDecryptedById,deleteDatabase,exportRawDatabase,importRawDatabase,putEncrypted,reconcileValidatedSnapshots} from '../assets/js/database.js';
+import {runtime,STORE_NAMES} from '../assets/js/state.js';
+import {encryptJson} from '../assets/js/crypto.js';
+import {buildBaseline,conflictKeys,mergeSnapshots} from '../assets/js/sync-merge-v260.mjs';
 const out=document.getElementById('result');
 try{
   try{await deleteDatabase()}catch{}
@@ -20,6 +22,22 @@ try{
   if(!rejected||(await getDecryptedById('payments',payment.id,key))?.value!==123)throw Error('Concurrent payment was not protected during snapshot replacement');
   let oldBackupRejected=false;try{await importRawDatabase(baseline)}catch{oldBackupRejected=true}
   if(!oldBackupRejected||(await getDecryptedById('payments',payment.id,key))?.value!==123)throw Error('Old backup silently removed a payment');
+  // Two independent logical device snapshots, with real encryption and IndexedDB readback.
+  const deviceA=await exportRawDatabase(),deviceB=structuredClone(baseline);
+  const rawRow=async(store,v)=>({id:v.id,patientId:v.patientId,updatedAt:v.updatedAt,encrypted:await encryptJson(key,v,store+':'+v.id)});
+  const oldCalendar={...appointment,status:'Cancelada',source:{type:'google-calendar'},updatedAt:'2099-01-02T10:00:00Z'};
+  deviceB.stores.appointments=[await rawRow('appointments',oldCalendar)];
+  const secondPayment={...payment,id:'probe-payment-b',value:456,updatedAt:'2099-01-02T11:00:00Z'};
+  deviceB.stores.payments=[await rawRow('payments',secondPayment)];
+  const paired=await reconcileValidatedSnapshots(deviceA,deviceB,key);
+  const conflicts=conflictKeys(paired.local,paired.remote,buildBaseline(baseline,STORE_NAMES),STORE_NAMES);
+  if(conflicts.length||paired.domainConflicts.length)throw Error('Independent device changes must converge without conflict');
+  const merged=mergeSnapshots(paired.local,paired.remote,STORE_NAMES);
+  const reversed=mergeSnapshots(paired.remote,paired.local,STORE_NAMES);
+  if(merged.stores.payments.length!==2||reversed.stores.payments.length!==2)throw Error('Device merge lost a payment');
+  await importRawDatabase(merged,{expectedLocal:deviceA});
+  if((await getDecryptedById('appointments',appointment.id,key))?.status!=='Realizada')throw Error('Calendar reverted confirmed attendance');
+  if((await getDecryptedById('payments',payment.id,key))?.value!==123||(await getDecryptedById('payments',secondPayment.id,key))?.value!==456)throw Error('Two-device payment readback diverged');
   out.textContent='P0_BROWSER_PERSISTENCE_PASS';
 }catch(error){out.textContent=`P0_BROWSER_PERSISTENCE_FAIL: ${error?.name||'Error'}: ${error?.message||error}`;document.documentElement.dataset.failed='1'}
 </script></body></html>
