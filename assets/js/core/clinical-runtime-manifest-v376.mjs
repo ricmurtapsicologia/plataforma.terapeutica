@@ -90,7 +90,8 @@ export const RUNTIME_PHASES=[
       ['../clinical-data-integrity-v340.js','Integridade clínica e consistência estrutural'],
       ['../gemini-placeholder-guard-v350.js','Proteção de prontuários Gemini esperados'],
       ['../clinical-orchestrator-v320.js','Orquestração do ecossistema clínico'],
-      ['../clinical-health-engine-v360.js','Diagnóstico da plataforma']
+      ['../clinical-health-engine-v360.js','Diagnóstico da plataforma'],
+      ['../clinical-vault-gateway-v406.js','Clinical Vault Gateway · auditoria privada']
     ]
   }
 ];
