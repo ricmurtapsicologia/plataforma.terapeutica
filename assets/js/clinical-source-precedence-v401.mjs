@@ -42,10 +42,10 @@ export function resolveTranscriptAppointment(entry,appointments,records){
   const time=entry?.rawTime||entry?.meetingTime;
   if(!patientId||!fileId||!validDate(date,time))return {review:'Identidade, fonte ou horário inválido.'};
   const all=arr(appointments),rs=arr(records);
-  const bySource=rs.filter(r=>r.source?.fileId===fileId||r.id==='gmrec_'+fileId);
+  const bySource=rs.filter(r=>r.source?.fileId===fileId||arr(r.source?.fileIds).includes(fileId)||r.id==='gmrec_'+fileId);
   if(bySource.length>1||bySource.some(r=>r.patientId!==patientId||r.date!==date))return {review:'Fonte já vinculada a registro divergente.'};
-  const direct=all.filter(a=>sourceId(a)===fileId||a.id==='gmappt_'+fileId||bySource.some(r=>r.appointmentId===a.id||r.clinicalSessionId===(a.clinicalSessionId||a.id)));
-  if(direct.length>1||direct.some(a=>a.patientId!==patientId||a.date!==date||(sourceId(a)&&sourceId(a)!==fileId)))return {review:'Vínculo canônico da fonte divergente.'};
+  const direct=all.filter(a=>sourceId(a)===fileId||arr(a.gemini?.fileIds).includes(fileId)||a.id==='gmappt_'+fileId||bySource.some(r=>r.appointmentId===a.id||r.clinicalSessionId===(a.clinicalSessionId||a.id)));
+  if(direct.length>1||direct.some(a=>a.patientId!==patientId||a.date!==date||(sourceId(a)&&sourceId(a)!==fileId&&!arr(a.gemini?.fileIds).includes(fileId))))return {review:'Vínculo canônico da fonte divergente.'};
   if(direct.length===1)return {appointment:direct[0]};
   if(bySource.some(r=>r.appointmentId||r.clinicalSessionId))return {review:'Registro existente sem sessão canônica localizada.'};
   const stamp=Date.parse(date+'T'+time+':00-03:00');
@@ -92,4 +92,28 @@ export function groupTranscriptFragments(entries){
     if(candidates.length===1)candidates[0].push(e);else groups.push([e]);
   }
   return groups;
+}
+
+// Recover only a uniquely identified existing appointment; the source pipeline handles creation.
+export function selectPrivateRecoveryAppointment(patientId,spec,appointments){
+ const all=arr(appointments),date=spec?.date,time=String(spec?.time||'').slice(0,5),source=String(spec?.sourceFileId||'');
+ if(!patientId||!source||!validDate(date,time))return null;
+ const hasSource=a=>sourceId(a)===source||arr(a.gemini?.fileIds).includes(source);
+ const direct=all.filter(hasSource);
+ const eligible=a=>a.patientId===patientId&&a.date===date&&a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou';
+ if(direct.length)return direct.length===1&&eligible(direct[0])?direct[0]:null;
+ const target=Date.parse(date+'T'+time+':00-03:00');
+ const near=all.filter(a=>eligible(a)&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-target)<=45*60000);
+ return near.length===1&&!sourceId(near[0])?near[0]:null;
+}
+
+export function selectPrivateRecoveryRecord(patientId,spec,appointment,records){
+ const all=arr(records),source=String(spec?.sourceFileId||'');
+ const bySource=all.filter(r=>r.source?.fileId===source||arr(r.source?.fileIds).includes(source)||r.id==='gmrec_'+source);
+ if(bySource.some(r=>r.patientId!==patientId||r.date!==spec.date||!strictRecordMatch(r,appointment)))return {review:true};
+ const linked=all.filter(r=>r.patientId===patientId&&strictRecordMatch(r,appointment));
+ if(linked.length>1||linked.some(r=>r.date!==spec.date||(r.source?.fileId&&r.source.fileId!==source&&!arr(r.source?.fileIds).includes(source))))return {review:true};
+ const unlinked=all.filter(r=>r.patientId===patientId&&r.date===spec.date&&!r.appointmentId&&!r.clinicalSessionId);
+ if(unlinked.length)return {review:true};
+ return {record:linked[0]||null};
 }
