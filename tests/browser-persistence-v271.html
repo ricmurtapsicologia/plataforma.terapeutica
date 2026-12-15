@@ -10,7 +10,7 @@ try{
   const password=`probe-${crypto.randomUUID?.()||Date.now()}`;
   const {key}=await createVault(password);runtime.key=key;
   const appointment={id:'probe-appt',patientId:'probe-patient',date:'2099-01-01',time:'08:00',status:'Realizada',updatedAt:new Date().toISOString()};
-  const record={id:'probe-record',patientId:'probe-patient',appointmentId:'probe-appt',date:'2099-01-01',status:'Rascunho IA',text:'synthetic persistence probe',updatedAt:new Date().toISOString()};
+  const record={id:'probe-record',patientId:'probe-patient',appointmentId:'probe-appt',date:'2099-01-01',status:'Rascunho IA',text:'Synthetic persistence probe for a complete fictional session: verify that a substantial clinical draft survives automated recovery and concurrent synchronization.',updatedAt:new Date().toISOString()};
   await bulkPutEncryptedAtomic([{storeName:'appointments',values:[appointment]},{storeName:'records',values:[record]}],key,{verify:true});
   const savedAppointment=await getDecryptedById('appointments',appointment.id,key);
   const savedRecord=await getDecryptedById('records',record.id,key);
