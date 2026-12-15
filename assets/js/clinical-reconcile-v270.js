@@ -59,10 +59,10 @@ async function listDocs(){const output=[];let pageToken='';do{const url=new URL(
 async function gmailJson(url){const response=await gfetch(url);if(!response.ok)throw Error('Gmail/Drive respondeu '+response.status+'; recebimento não confirmado.');return response.json()}
 async function receiptDocuments({historical=false,auditOnly=false}={}){
   const shared=Object.fromEntries(arr(data.settings).filter(x=>x.kind==='gemini-mail-receipt-v1'&&x.fileId&&x.messageId).map(x=>[x.fileId,x.messageId]));
-  const receipts=await collectReceipts(gmailJson,{...catalog.mailReceipts,...shared},{historical});
+  const receiptDiagnostics={};const receipts=await collectReceipts(gmailJson,{...catalog.mailReceipts,...shared},{historical,diagnostics:receiptDiagnostics});catalog.receiptDiagnostics=receiptDiagnostics;catalog.filesSeen=Object.keys(receipts).length;scanMessage=`Gmail: ${receiptDiagnostics.matched} mensagens localizadas, ${catalog.filesSeen} fontes verificadas. Consultando documentos…`;decorateAll();
   const existing=new Set(arr(data.settings).map(x=>x.id)),at=nowISO();
   const pending=Object.entries(receipts).filter(([id])=>!existing.has('gemini-mail-receipt-v1:'+id)).map(([fileId,messageId])=>({id:'gemini-mail-receipt-v1:'+fileId,kind:'gemini-mail-receipt-v1',fileId,messageId,createdAt:at,updatedAt:at}));
-  if(pending.length&&!auditOnly){await bulkPutEncryptedAtomic([{storeName:'settings',values:pending}],runtime.key,{verify:true});const present=new Set(arr(data.settings).map(x=>x.id));data.settings=[...arr(data.settings),...pending.filter(x=>!present.has(x.id))];}
+  if(pending.length&&!auditOnly){try{await bulkPutEncryptedAtomic([{storeName:'settings',values:pending}],runtime.key,{verify:true});const present=new Set(arr(data.settings).map(x=>x.id));data.settings=[...arr(data.settings),...pending.filter(x=>!present.has(x.id))];}catch(error){if(runtime.integrityBlocked||runtime.locked)throw error;catalog.receiptDiagnostics.receiptCachePending=true;}}
   catalog.mailReceipts=receipts;
   const files=new Map(),dates=new Set();
   async function read(id){
@@ -232,7 +232,7 @@ export async function reconcileGemini({quiet=true,force=false,reason='automatic'
   try{
     // Recovery must not execute source-exclusion cleanup before scanning authenticated mail.
     const files=await receiptDocuments({historical:manual,auditOnly});catalog.filesSeen=Object.keys(catalog.mailReceipts||{}).length;
-    if(manual&&!catalog.filesSeen)throw Error('Nenhum e-mail Gemini autenticado foi reconhecido. Confira a conta Google e a autorização do Gmail; isto não comprova ausência de sessões.');
+    if(manual&&!catalog.filesSeen){const d=catalog.receiptDiagnostics||{};throw Error(`Nenhuma fonte autenticada: Gmail encontrou ${d.matched||0} mensagens; ${d.rejected||0} não passaram na validação e ${d.readFailures||0} não puderam ser lidas. Confira a conta e as permissões. Isto não comprova ausência de sessões.`);}
     const identityRebuild=catalog.identityRuleVersion!==IDENTITY_RULE_VERSION;
     if(identityRebuild)catalog.aliases={};
     const candidates=files.filter(file=>{const previous=itemById(file.id);return !excluded(file.id)&&(manual?(identityRebuild||force||!previous||previous.modifiedTime!==file.modifiedTime||['review','write_failed','ready'].includes(previous.status)):true)});
@@ -305,10 +305,10 @@ export async function reconcileGemini({quiet=true,force=false,reason='automatic'
       window.__rmRender?.();
     }
 
-    catalog.lastScanAt=nowISO();catalog.lastError='';await saveCatalog();emit('connected',`${files.length} arquivo(s) catalogado(s); ${candidates.length} processado(s); gravação verificada.`);decorateAll();if(!quiet){const unresolved=arr(catalog.items).filter(i=>['review','ready','write_failed'].includes(i.status)).length;modal('Recuperação de prontuários pelo Gmail',`<p>Fontes Gmail catalogadas: ${catalog.filesSeen}. Documentos consultados: ${candidates.length}.</p><p>Sessões atualizadas ou recuperadas: ${appointmentWrites.size}. Prontuários novos gravados e relidos: ${recordWrites.size}.</p><p>Fontes pendentes de revisão ou leitura: ${unresolved}. Prontuários existentes preservados. Sincronização remota ainda deve ser confirmada.</p>`,`<button class="btn secondary" data-action="close-modal">Fechar</button>${unresolved?'<button class="btn" data-action="gemini-review-hub-v270">Revisar identidades</button>':''}`,true);}return true;
+    catalog.lastScanAt=nowISO();catalog.lastError='';await saveCatalog();emit('connected',`${files.length} arquivo(s) catalogado(s); ${candidates.length} processado(s); gravação verificada.`);decorateAll();if(!quiet){const unresolved=arr(catalog.items).filter(i=>['review','ready','write_failed'].includes(i.status)).length;modal('Recuperação de prontuários pelo Gmail',`<p>Mensagens encontradas: ${catalog.receiptDiagnostics?.matched||0}. Fontes Gmail autenticadas: ${catalog.filesSeen}. Documentos consultados: ${candidates.length}. Mensagens rejeitadas ou não lidas: ${(catalog.receiptDiagnostics?.rejected||0)+(catalog.receiptDiagnostics?.readFailures||0)}.</p><p>Sessões atualizadas ou recuperadas: ${appointmentWrites.size}. Prontuários novos gravados e relidos: ${recordWrites.size}.</p><p>Fontes pendentes de revisão ou leitura: ${unresolved}. Prontuários existentes preservados. Sincronização remota ainda deve ser confirmada.</p>`,`<button class="btn secondary" data-action="close-modal">Fechar</button>${unresolved?'<button class="btn" data-action="gemini-review-hub-v270">Revisar identidades</button>':''}`,true);}return true;
   }catch(error){
     const message=String(error?.message||error);
-    catalog=catalogBefore;catalog.lastError=message;catalog.lastScanAt=nowISO();await saveCatalog().catch(()=>{});emit('error',message);if(!quiet)toast(message,'error');return false;
+    const diagnostics=catalog.receiptDiagnostics;const seen=catalog.filesSeen;catalog=catalogBefore;if(diagnostics){catalog.receiptDiagnostics=diagnostics;catalog.filesSeen=Math.max(Number(catalog.filesSeen)||0,Number(seen)||0);}catalog.lastError=message;catalog.lastScanAt=nowISO();await saveCatalog().catch(()=>{});emit('error',message);if(!quiet)toast(message,'error');return false;
   }finally{scanning=false;decorateAll()}
 }
 
