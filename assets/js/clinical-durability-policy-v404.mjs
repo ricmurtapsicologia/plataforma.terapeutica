@@ -12,7 +12,11 @@ export function durableMergeDecision(store,a,b){
  if(store==='records'){
   if(knownDifferent(a,b,'clinicalSessionId')||knownDifferent(a,b,'appointmentId')||knownDifferent(a,b,'date'))return 'conflict';
   const av=isSubstantiveRecord(a),bv=isSubstantiveRecord(b);
-  return av!==bv?(av?'local':'remote'):'normal';
+  if(av!==bv)return av?'local':'remote';
+  // Two substantive drafts must not silently overwrite one another merely because
+  // a device has a newer clock. Keep both sides for professional review.
+  if(av&&bv&&['text','followup','title'].some(k=>str(a[k]).trim()!==str(b[k]).trim()))return 'conflict';
+  return 'normal';
  }
  if(store==='payments'){
   if(paymentFacts(a)!==paymentFacts(b))return 'conflict';
