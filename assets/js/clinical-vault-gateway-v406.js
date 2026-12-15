@@ -29,6 +29,7 @@ function decorate(){
  const main=document.getElementById('main-content');if(!main)return;
  const active=!runtime.locked&&runtime.dataReady&&(runtime.route==='settings'||(runtime.route==='patients'&&runtime.patientTab==='records'));
  if(!active){document.getElementById(panelId)?.remove();return;}
+ if(runtime.route==='settings'&&document.getElementById('rm-clinical-central-v408')){document.getElementById(panelId)?.remove();return;}
  const perPatient=runtime.route==='patients';const existing=document.getElementById(panelId);
  if(existing?.dataset.scope===(perPatient?'patient':'all'))return;existing?.remove();
  const section=document.createElement('section');section.id=panelId;section.dataset.scope=perPatient?'patient':'all';section.className='card mt-16';
