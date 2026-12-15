@@ -78,7 +78,7 @@ async function updatePrivateVault(envelope,expected){
   if(!response.ok)throw storageError(`Google Drive respondeu ${response.status} ao atualizar o cofre privado.`);
   const meta=await response.json();
   const verify=await readPrivateVault();
-  if(!verify||verify.id!==expected.id||Number(verify.envelope?.revision)!==Number(envelope?.revision))throw storageError('A gravação terminou, mas a revisão remota não pôde ser confirmada.','RETRY');
+  if(!verify||verify.id!==expected.id||Number(verify.envelope?.revision)!==Number(envelope?.revision)||verify.envelope?.payload!==envelope?.payload||verify.envelope?.crypto?.iv!==envelope?.crypto?.iv)throw storageError('A gravação terminou, mas a revisão remota não pôde ser confirmada.','RETRY');
   return{id:meta.id||verify.id,version:String(meta.version||verify.version||''),etag:response.headers.get('etag')||verify.etag||'',modifiedTime:meta.modifiedTime||verify.modifiedTime||'',size:Number(meta.size||verify.size||0),envelope:verify.envelope};
 }
 

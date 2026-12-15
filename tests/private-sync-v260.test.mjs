@@ -21,3 +21,5 @@ const deleted=snap([],[],[],[{storeName:'patients',id:'p1',deletedAt:'2026-08-10
 const deletionMerged=mergeSnapshots(remote,deleted,STORES);assert.equal(deletionMerged.stores.patients.length,0,'tombstone mais novo deve vencer registro antigo');
 assert.equal(clocksEqual(remote,remote,STORES),true);
 console.log('private-sync-v260: 9 assertions passed');
+
+const noBaseA=snap([], [{id:'shared',updatedAt:'2026-08-10T10:00:00Z'}]);const noBaseB=snap([], [{id:'shared',updatedAt:'2026-08-10T11:00:00Z'}]);assert.deepEqual(conflictKeys(noBaseA,noBaseB,{},STORES),['appointments:shared']);const tieA=snap([], [{id:'shared',updatedAt:'2026-08-10T10:00:00Z',encrypted:{data:'a'}}]);const tieB=snap([], [{id:'shared',updatedAt:'2026-08-10T10:00:00Z',encrypted:{data:'b'}}]);assert.deepEqual(conflictKeys(tieA,tieB,{},STORES),['appointments:shared']);
