@@ -82,3 +82,27 @@ export function identifyPatientFromDocument({raw='',patients=[],professionalName
   if(rank.length>1&&rank[0].score-rank[1].score<20)return{patient:null,reason:'Associação ambígua entre pacientes.',labels};
   return{...rank[0],labels};
 }
+
+// Only direct opening vocatives by the verified clinician; no mentions of third parties.
+export function resolveClinicalIdentity({body='',labels=[],patients=[],professionalName='',learnedAliases={}}={}){
+ const professional=normalizeIdentity(professionalName);
+ const people=patients.filter(p=>p?.id&&!p.synthetic&&!p.syntheticCandidate&&!p.testArtifact&&p.status!=='Profissional');
+ const other=labels.filter(l=>normalizeIdentity(l)!==professional);
+ const byLabel=identifyPatientFromDocument({raw:other.map(l=>l+': fala').join('\n'),patients:people,professionalName,learnedAliases});
+ if(other.length!==1||!professional)return byLabel.patient&&other.length===1?byLabel:{patient:null,reason:'Mais de um interlocutor ou profissional não confirmado; revisar identidade.'};
+ const openings=String(body).split(/\r?\n/).filter(l=>{const i=l.indexOf(':');return i>0&&normalizeIdentity(l.slice(0,i))===professional;}).slice(0,5);
+ const spoken=new Map();
+ for(const line of openings){
+  const utterance=line.slice(line.indexOf(':')+1);
+  for(const m of utterance.matchAll(/(?:^|[.!?]\s*)(?:oi|ol[aá]|e a[ií]|bom dia|boa tarde|boa noite|tudo bem)\s*,?\s+([\p{L}][\p{L}\p{M}'’-]*(?:\s+[\p{L}][\p{L}\p{M}'’-]*){0,3})(?=[,!.?]|$)/giu)){
+   const patient=uniquePatientByNameValue(m[1],people);
+   if(patient)spoken.set(patient.id,patient);
+  }
+ }
+ if(spoken.size>1)return {patient:null,reason:'Mais de um nome clínico falado na abertura; revisar identidade.'};
+ const called=[...spoken.values()][0];
+ if(called&&byLabel.patient&&called.id!==byLabel.patient.id)return {patient:null,reason:'Nome falado diverge de conta conhecida; revisar identidade.'};
+ if(byLabel.patient)return byLabel;
+ if(called&&!/amb[ií]gua/i.test(byLabel.reason||''))return {patient:called,evidence:'Nome único chamado diretamente pelo profissional na abertura; conta não reconhecida.'};
+ return byLabel;
+}
