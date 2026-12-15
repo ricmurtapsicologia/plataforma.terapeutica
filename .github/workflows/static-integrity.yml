@@ -54,6 +54,9 @@ jobs:
           node tests/gemini-identity-v270.test.mjs
           node tests/clinical-source-precedence-v401.test.mjs
           node tests/gemini-mail-receipt-v402.test.mjs
+          node tests/gemini-gmail-historical-v407.test.mjs
+          node tests/clinical-recovery-integrity-v407.test.mjs
+          node tests/runtime-version-v408.test.mjs
           node tests/persistence-architecture-v270.test.mjs
           node tests/platform-v300.test.mjs
           node tests/agenda-v330.test.mjs
