@@ -1,5 +1,6 @@
 import {STORE_NAMES,SCHEMA_VERSION,runtime} from './state.js';
 import {durableMergeDecision} from './clinical-durability-policy-v404.mjs';
+import {isSubstantiveRecord} from './clinical-documentation-policy-v374.mjs';
 import {encryptJson,decryptJson,bytesToB64,b64ToBytes,randomBytes,deriveKey,makeVerifier,verifyKey} from './crypto.js';
 
 const DB_NAME='richelmy-plataforma-db-v2';
@@ -287,7 +288,7 @@ export async function getDecryptedById(storeName,id,key){
   if(!row)return null;
   return decryptJson(key,row.encrypted,`${storeName}:${id}`);
 }
-export async function bulkPutEncryptedAtomic(batches,key,{verify=false}={}){
+export async function bulkPutEncryptedAtomic(batches,key,{verify=false,preserveExistingRecords=false}={}){
   const source=Array.isArray(batches)?batches:[];
   const normalized=[];
   const stores=new Set();
@@ -298,6 +299,7 @@ export async function bulkPutEncryptedAtomic(batches,key,{verify=false}={}){
     normalized.push(...items);stores.add(storeName);
   }
   if(!normalized.length)return{counts:{},verified:true};
+  if(preserveExistingRecords){for(const item of normalized.filter(x=>x.storeName==='records'&&x.previousRecord)){const existing=await decryptJson(key,item.previousRecord.encrypted,'records:'+item.id);if(isSubstantiveRecord(existing)&&stable(existing)!==stable(item.value))throw Error('Prontuário substancial já existente; recuperação automática bloqueada para preservar conteúdo.')}}
   const db=await openDatabase(),names=['meta',...stores],tx=db.transaction(names,'readwrite'),done=txDone(tx);
   await assertNoPermanentWrites(tx,normalized,done);
   await assertRecordWriteVersions(tx,normalized,done);

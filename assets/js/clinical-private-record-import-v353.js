@@ -57,7 +57,7 @@ function existingFor(patientId,spec,appointment){
 }
 function stableRecordId(patient,appointment,spec){return `record_private_${safeId(patient.id)}_${safeId(sessionKey(appointment)||`${spec.date}_${spec.time||''}`)}`}
 async function gfetch(url,token){const response=await fetch(url,{headers:{Authorization:`Bearer ${token}`},cache:'no-store'});if(!response.ok)throw new Error(`Google Drive respondeu ${response.status}.`);return response}
-async function latestPatch(token){const url=new URL('https://www.googleapis.com/drive/v3/files');url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and name contains '${PATCH_PREFIX}'`);url.searchParams.set('orderBy','modifiedTime desc');url.searchParams.set('pageSize','10');url.searchParams.set('fields','files(id,name,modifiedTime)');const json=await(await gfetch(url,token)).json();return arr(json.files)[0]||null}
+async function latestPatch(token){const url=new URL('https://www.googleapis.com/drive/v3/files');url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and 'me' in owners and name contains '${PATCH_PREFIX}'`);url.searchParams.set('orderBy','modifiedTime desc');url.searchParams.set('pageSize','10');url.searchParams.set('fields','files(id,name,modifiedTime)');const json=await(await gfetch(url,token)).json();return arr(json.files)[0]||null}
 async function readPatch(file,token){const url=`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent('text/plain')}`;const text=await(await gfetch(url,token)).text(),start=text.indexOf('{'),end=text.lastIndexOf('}');if(start<0||end<=start)throw new Error('Patch clínico privado sem JSON válido.');const patch=JSON.parse(text.slice(start,end+1));if(!['rm-clinical-reconciliation-patch-v1','rm-clinical-recovery-only-v2'].includes(patch?.schema))throw new Error('Patch clínico privado incompatível.');return patch}
 
 
@@ -83,14 +83,14 @@ async function applyRecoveryPatch(patch,file){
    if(!spec.date||!spec.time||!spec.sourceFileId||!String(spec.text||'').trim()||spec.status!=='Rascunho'){missingSession++;continue}
    const target=recoveryTarget(patientSpec,spec,data.patients,data.appointments,data.records);
    if(!target.patient){missingPatient+=target.missingPatient||0;missingSession+=target.missingSession||0;preserved+=target.preserved||0;continue}
-   const {patient,appointment,existing}=target,at=nowISO(),id=existing?.id||stableRecordId(patient,appointment,spec);
+   const {patient,appointment,existing}=target,at=nowISO(),id=existing?.id||'gmrec_'+spec.sourceFileId;
    if(arr(data.records).some(r=>r.id===id&&r.id!==existing?.id)){missingSession++;continue}
    const row={...(existing||{}),id,patientId:patient.id,appointmentId:appointment.id,clinicalSessionId:sessionKey(appointment),date:spec.date,time:String(spec.time).slice(0,5),title:String(spec.title||'Evolução reconstruída — revisar'),text:String(spec.text).trim(),followup:String(spec.followup||'').trim(),status:'Rascunho',requiresReview:true,createdAt:existing?.createdAt||at,updatedAt:at,source:{kind:'private-recovery-v2',fileId:spec.sourceFileId,patchFileId:file.id,importedAt:at,reconstructed:true}};
    // Check the underlying encrypted store too; never overwrite a record that appeared after the in-memory lookup.
    const prior=await getDecryptedById('records',id,runtime.key);
    if(prior&&(isValidatedRecord(prior)||(String(prior.text||'').trim()&&String(prior.text).trim()!=='Não há prontuário.'))){preserved++;continue}
    if(prior&&(!existing||prior.updatedAt!==existing.updatedAt)){missingSession++;continue}
-   await bulkPutEncryptedAtomic([{storeName:'records',values:[row]}],runtime.key,{verify:true});
+   await bulkPutEncryptedAtomic([{storeName:'records',values:[row]}],runtime.key,{verify:true,preserveExistingRecords:true});
    const check=await getDecryptedById('records',id,runtime.key);
    if(!check||check.text!==row.text||check.patientId!==row.patientId||check.date!==row.date||check.status!=='Rascunho')throw Error('Falha na conferência do registro recuperado.');
    const i=data.records.findIndex(r=>r.id===id);if(i>=0)data.records[i]=check;else data.records.push(check);imported++;
