@@ -1,6 +1,6 @@
-import './legacy-sw-cleanup-v240.js?v=3.9.2';
+import './legacy-sw-cleanup-v240.js?v=3.9.3';
 document.body.classList.add('rm-booting');
-window.__rmEntrypointVersion='3.9.2-main-v250';
+window.__rmEntrypointVersion='3.9.3-main-v250';
 window.__rmPreBootErrors=[];
 let bootReady=false;
 document.addEventListener('rm:boot-ready',()=>{bootReady=true},{once:true});
@@ -11,7 +11,7 @@ setTimeout(()=>{
 },12000);
 
 try{
-  await import('./bootstrap-v240.js?v=3.9.2&rev=clinical-record-recovery-v401');
+  await import('./bootstrap-v240.js?v=3.9.3&rev=clinical-source-precedence-v402');
 }catch(err){
   console.error('Falha crítica no bootstrap',err);
   window.__rmPreBootErrors.push(`Bootstrap: ${err?.message||String(err)}`);

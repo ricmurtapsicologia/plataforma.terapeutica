@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {verifiedReceipt,collectReceipts} from '../assets/js/gemini-mail-receipt-v402.mjs';
+const file='synthetic_document_id_12345',id='synthetic-message';
+const link='https://docs.google.com/document/d/'+file+'/edit?usp=meet_tnfm_email';
+const msg={id,payload:{mimeType:'text/plain',headers:[{name:'From',value:'Gemini <gemini-notes@google.com>'},{name:'Subject',value:'Anotações: reunião do dia'},{name:'Authentication-Results',value:'mx.google.com; dkim=pass header.i=@google.com; dmarc=pass header.from=google.com;'}],body:{data:Buffer.from(link).toString('base64url')}}};
+assert.deepEqual(verifiedReceipt(msg),[{fileId:file,messageId:id}]);
+assert.deepEqual(verifiedReceipt({...msg,payload:{...msg.payload,headers:msg.payload.headers.slice(0,2)}}),[]);
+assert.deepEqual(verifiedReceipt({...msg,payload:{...msg.payload,body:{data:Buffer.from(link.replace('meet_tnfm_email','other')).toString('base64url')}}}),[]);
+let reads=0;
+const get=async url=>{reads++;return url.includes('format=full')?msg:{messages:[{id}]}};
+const first=await collectReceipts(get,{});assert.equal(first[file],id);assert.equal(reads,2);
+const second=await collectReceipts(get,first);assert.deepEqual(second,first);assert.equal(reads,3);
+console.log('GEMINI_MAIL_RECEIPT_V402_PASS');

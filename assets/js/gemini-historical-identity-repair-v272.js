@@ -134,6 +134,4 @@ async function repair(){
 }
 
 function schedule(delay=1800){clearTimeout(timer);timer=setTimeout(()=>void repair(),delay)}
-document.addEventListener('rm:data-ready',()=>schedule(2200));
-document.addEventListener('rm:google-workspace-authorized',()=>schedule(1200));
-window.addEventListener('online',()=>schedule(1600));
+// Old alias-repair scan is retired from automatic boot; manual clinical association remains canonical.

@@ -25,6 +25,8 @@ function schedule(delay=400){
 }
 
 function triggerForcedReconcile(){
+  // Synthetic button clicks must never bypass authenticated Gmail receipt gating.
+  return; /* Retired one-shot: preserve source for audit. */
   if(!armed||repairCompleted()||pending||attempts>=MAX_ATTEMPTS||document.hidden||!navigator.onLine)return;
   const host=document.body||document.documentElement;
   if(!host)return;
