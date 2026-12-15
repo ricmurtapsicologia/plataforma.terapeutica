@@ -68,3 +68,28 @@ export function applyTranscriptAttendance(a,entry,at){
   return {...(a||{id,patientId:entry.patientId,date:entry.meetingDate,time,modality:'On-line',createdAt:at,clinicalSessionId:id}),status:'Realizada',attendanceStatus:'Presente',attendanceEvidence:'gemini',geminiExpected:true,gemini:{...(a?.gemini||{}),fileId,attendanceVerified:true,attendanceVerifiedAt:at,sourceDate:entry.meetingDate,sourceTime:time,previousAttendance:previous},updatedAt:at};
 }
 export function calendarCanMove(a){return evidenceRank(a)<2&&!a?.sessionStartedAt&&!a?.sessionEndedAt;}
+
+/** Only verified, identified fragments; no merge based on date alone. */
+export function transcriptSeconds(raw){
+  const matches=[...String(raw||'').matchAll(/(?:transcri[cç][aã]o foi encerrada ap[oó]s|transcript ended after)\s*(\d{1,2}):(\d{2}):(\d{2})/gi)];
+  const m=matches.at(-1); if(!m||+m[2]>=60||+m[3]>=60)return 0;
+  return +m[1]*3600 + +m[2]*60 + +m[3];
+}
+export function groupTranscriptFragments(entries){
+  const stamp=e=>Date.parse(e.meetingDate+'T'+(e.rawTime||e.meetingTime)+':00-03:00')/1000;
+  const sorted=[...entries].sort((a,b)=>stamp(a)-stamp(b)||String(a.fileId).localeCompare(String(b.fileId)));
+  const groups=[];
+  for(const e of sorted){
+    const candidates=groups.filter(g=>{
+      const first=g[0],last=g.at(-1),gap=stamp(e)-stamp(last)-last.durationSeconds;
+      const sum=g.reduce((n,x)=>n+x.durationSeconds,0)+e.durationSeconds;
+      return e.patientId===first.patientId&&e.meetingDate===first.meetingDate&&
+        e.fileId!==last.fileId&&e.durationSeconds>0&&g.every(x=>x.durationSeconds>0)&&
+        gap>=-60&&gap<=600&&stamp(e)>stamp(last)&&sum<=4800&&
+        stamp(e)+e.durationSeconds-stamp(first)<=5100&&
+        (g.some(x=>x.durationSeconds<2400)||e.durationSeconds<2400);
+    });
+    if(candidates.length===1)candidates[0].push(e);else groups.push([e]);
+  }
+  return groups;
+}
