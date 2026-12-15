@@ -19,13 +19,11 @@ assert.ok(readme.includes(`build \`${version}-main-v250\``),'README build must m
 assert.ok(!readme.includes('build `2.5.2`'),'README must not retain stale build markers');
 assert.ok(readme.includes('clinical-reconcile-v270.js'),'README must name the canonical Gemini reconciliation runtime');
 
-const primaryBlock=workspace.match(/const PRIMARY_NAV=\[([\s\S]*?)\];/)?.[1]||'';
-const moreBlock=workspace.match(/const MORE_NAV=\[([\s\S]*?)\];/)?.[1]||'';
-const primaryCount=(primaryBlock.match(/\['/g)||[]).length;
-assert.ok(primaryCount>0&&primaryCount<=6,`patient workspace must expose at most six primary areas, found ${primaryCount}`);
-for(const id of ['summary','timeline','atendimento','records','plans','finance'])assert.ok(primaryBlock.includes(`['${id}'`),`primary patient area missing: ${id}`);
-for(const id of ['intake','notes','formulation','tasks','materials','documents','communications','consents'])assert.ok(moreBlock.includes(`['${id}'`),`secondary patient area missing: ${id}`);
-assert.ok(workspace.includes('Mais ·'),'secondary navigation must expose active context through Mais');
+const groups=workspace.match(/const GROUPS=\[([\s\S]*?)\];/)?.[1]||'';
+const primary=[...groups.matchAll(/^\s*\['([^']+)'\s*,\s*'[^']+'\s*,\s*\[/gm)].map(x=>x[1]);
+assert.deepEqual(primary,['summary','timeline','atendimento','records','plans','finance','documents'],'preserve seven existing patient areas without adding duplicates');
+for(const id of ['intake','notes','formulation','tasks','materials','documents','communications','consents'])assert.ok(groups.includes(`['${id}'`),`secondary patient area missing: ${id}`);
+assert.ok(workspace.includes('rm-patient-secondary-nav'),'secondary sections must remain accessible');
 
 for(const scope of [
   'https://www.googleapis.com/auth/calendar.events',

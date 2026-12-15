@@ -51,6 +51,8 @@ jobs:
           set -euo pipefail
           node tests/private-sync-v260.test.mjs
           node tests/gemini-identity-v270.test.mjs
+          node tests/clinical-source-precedence-v401.test.mjs
+          node tests/gemini-mail-receipt-v402.test.mjs
           node tests/persistence-architecture-v270.test.mjs
           node tests/platform-v300.test.mjs
           node tests/agenda-v330.test.mjs
@@ -181,7 +183,7 @@ jobs:
           if(manifest.includes('sync-conflict-recovery-v247.js')||!manifest.includes('sync-semantic-conflict-cleanup-v260.js'))throw new Error('Private sync conflict policy invalid');
           if(!database.includes('bulkPutEncryptedAtomic')||!database.includes('prepareEncryptedRow')||!database.includes('getDecryptedById'))throw new Error('Transactional clinical persistence missing');
           if(!gemini.includes('CONCURRENCY=2')||!gemini.includes('sourceModifiedAt'))throw new Error('Gemini incremental/source clock invariants missing');
-          if(!gemini.includes("IDENTITY_RULE_VERSION='3.0'")||!gemini.includes('learnAliasesFromDocuments'))throw new Error('Gemini identity invariants missing');
+          if(!gemini.includes("IDENTITY_RULE_VERSION='4.1-source-fragments'")||!gemini.includes('learnAliasesFromDocuments')||!gemini.includes('groupTranscriptFragments')||!gemini.includes('identifyPatientFromDocument'))throw new Error('Gemini identity and fragment invariants missing');
           if(!gemini.includes('bulkPutEncryptedAtomic')||!gemini.includes('{verify:true}'))throw new Error('Gemini materialization must be atomic and verified');
           if(gemini.includes("syncState!=='synced'"))throw new Error('Local Gemini materialization must not require remote sync state');
           if(!gemini.includes('manualLinks')||!gemini.includes('gemini-review-hub-v270'))throw new Error('Identity review fallback missing');

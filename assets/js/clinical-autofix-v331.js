@@ -86,7 +86,7 @@ async function triageGemini(auth){
   const patients=candidatePatients();catalog.aliases=learnAliasesFromDocuments({raws:fetched.map(x=>x.raw),patients,professionalName:preferences.professionalName,existingAliases:catalog.aliases||{}});
   let linked=0,ignored=0,review=0;
   for(const item of fetched){
-    const meeting=meetingInfo(item.file),scheduled=appointmentMatch(meeting),identified=scheduled||strongIdentity(item.raw,patients,catalog.aliases||{});
+    const meeting=meetingInfo(item.file),identified=strongIdentity(item.raw,patients,catalog.verifiedAliases||{});
     if(identified){
       if(['Inativo','Encerrado','Arquivado'].includes(identified.status||'')){
         delete catalog.manualLinks?.[item.file.id];
@@ -95,7 +95,7 @@ async function triageGemini(auth){
       }
       catalog.manualLinks={...(catalog.manualLinks||{}),[item.file.id]:identified.id};
       const professional=normalizeIdentity(preferences.professionalName),labels=participantLabels(item.raw).filter(x=>x&&x!==professional);
-      if(labels.length===1)catalog.aliases={...(catalog.aliases||{}),[labels[0]]:identified.id};
+      // Automatic triage must not create verified aliases or infer identity from Calendar.
       upsertCatalog(catalog,{fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||'',modifiedTime:item.file.modifiedTime||'',meetingDate:meeting?.date||'',meetingTime:meeting?.time||'',rawTime:meeting?.rawTime||'',status:'review',reason:'Atendimento clínico identificado automaticamente; associação preparada.',version:'3.7.6'});
       linked++;continue;
     }
@@ -115,12 +115,13 @@ async function run({auth=null}={}){
   try{
     const authorization=auth?.ok?auth:await loadWorkspaceAuthorization(TOKEN_SCOPES);if(!authorization.ok)return{ok:false,reason:'Google Workspace precisa ser renovado.'};
     const forms=await ensureFormPatients(authorization);
-    const gemini=await triageGemini(authorization);
+    // One canonical ingestion path; no duplicate Drive-wide triage.
+    const gemini={ignored:0,linked:0,review:0,mailGated:true};
     let intake=await reconcileClinicalIntakes({reason:'autofix',force:true});
     if(intake?.reason==='already-running'){await new Promise(r=>setTimeout(r,900));intake=await reconcileClinicalIntakes({reason:'autofix-retry',force:true})}
     const humanized=await humanizeIntakes();
     let reconciled=await reconcileGemini({quiet:true,force:false,reason:'autofix-triage'});
-    if(reconciled===false){await new Promise(r=>setTimeout(r,900));reconciled=await reconcileGemini({quiet:true,force:false,reason:'autofix-retry'})}
+    // A blocked or unavailable receipt stays pending; do not run a competing retry.
     window.__rmRender?.();
     emit('ready',`Triagem automática concluída: ${gemini.ignored} reunião(ões) não clínica(s) ignorada(s), ${gemini.linked} atendimento(s) associado(s).`,{forms,gemini,humanized});
     return{ok:Boolean(intake?.ok)&&reconciled!==false,forms,gemini,humanized};
