@@ -179,9 +179,11 @@ function validatedRecordUnchanged(before,after){
  return stable(strip(before))===stable(strip(after))&&old.every((a,i)=>stable(a)===stable(next[i]));
 }
 async function rawRecord(store,id){const db=await openDatabase(),tx=db.transaction(store,'readonly'),done=txDone(tx),row=await requestAsPromise(tx.objectStore(store).get(id));await done;return row||null}
-const DURABLE_STORES=new Set(['records','appointments','payments']);
+const DURABLE_STORES=new Set(['records','appointments','payments','settings']);
+const isClinicalArchive=v=>v?.kind==='clinical-owner-archive-v1';
 export function isDurableClinicalValue(store,value){
  if(!value)return false;
+ if(store==='settings')return isClinicalArchive(value);
  if(store==='records')return isValidatedRecord(value)||(!isPlaceholderRecord(value)&&Boolean(String(value.text||'').trim()));
  if(store==='appointments')return evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
  if(store==='payments')return value.status==='Pago';
@@ -190,7 +192,9 @@ export function isDurableClinicalValue(store,value){
 async function protectValidatedWrite(store,value,key){
  if(!DURABLE_STORES.has(store))return undefined;
  const raw=await rawRecord(store,value.id);
+ if(store==='settings'&&isClinicalArchive(value))throw Error('Arquivamento clínico exige reautenticação individual.');
  if(raw){const before=await decryptJson(key,raw.encrypted,store+':'+value.id);
+  if(store==='settings'&&isClinicalArchive(before))throw Error('Registro de arquivamento clínico imutável.');
   if(store==='records'&&!validatedRecordUnchanged(before,value))throw Error('Prontuário validado é imutável. Acrescente um adendo.');
   if(store==='records'&&isDurableClinicalValue(store,before)&&!isDurableClinicalValue(store,value))throw Error('Prontuário existente não pode retornar a vazio ou marcador.');
   if(store==='appointments'&&((evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
@@ -355,7 +359,7 @@ async function deleteUnvalidatedRecord(storeName,id,expected,permanent){
  tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete');
 }
 export async function clearStore(storeName){
- if(['records','patients','appointments','payments'].includes(storeName))throw Error('Limpeza em massa de histórico clínico ou financeiro bloqueada.');
+ if(['records','patients','appointments','payments','settings'].includes(storeName))throw Error('Limpeza em massa de histórico clínico ou financeiro bloqueada.');
   assertMutationAllowed();
   const db=await openDatabase(),readTx=db.transaction(storeName,'readonly'),readDone=txDone(readTx),rows=await requestAsPromise(readTx.objectStore(storeName).getAll());await readDone;
   const tx=db.transaction(storeName,'readwrite'),done=txDone(tx);tx.objectStore(storeName).clear();await done;for(const row of rows)await recordTombstone(storeName,row.id);notifyChange(storeName,'','clear');
@@ -374,7 +378,8 @@ export async function importRawDatabase(payload,{expectedLocal=null}={}){
    for(const store of DURABLE_STORES){const nextRows=new Map((payload.stores[store]||[]).map(r=>[r.id,r]));for(const row of local.stores[store]||[]){if(!row.protectedDurable&&!row.protectedFinal)continue;const next=nextRows.get(row.id);if(!next)throw Error('Importação bloqueada: registro consolidado ausente na versão recebida.');if(stable(row.encrypted)===stable(next.encrypted))continue;
     const before=await decryptJson(runtime.key,row.encrypted,store+':'+row.id),after=await decryptJson(runtime.key,next.encrypted,store+':'+row.id);
     if(!isDurableClinicalValue(store,after))throw Error('Importação bloqueada: regressão de registro consolidado.');
-    if(store==='records'&&isValidatedRecord(before)){if(!validatedRecordUnchanged(before,after))throw Error('Importação bloqueada: prontuário validado divergente.');}
+    if(store==='settings'&&isClinicalArchive(before)){if(stable(before)!==stable(after))throw Error('Importação bloqueada: autorização de arquivamento divergente.');}
+    else if(store==='records'&&isValidatedRecord(before)){if(!validatedRecordUnchanged(before,after))throw Error('Importação bloqueada: prontuário validado divergente.');}
     else{const decision=durableMergeDecision(store,before,after);if(decision==='conflict'||decision==='local')throw Error('Importação bloqueada: divergência ou regressão de registro consolidado.');}
    }}
   }
@@ -385,3 +390,29 @@ export async function importRawDatabase(payload,{expectedLocal=null}={}){
 export async function rawStoreCounts(){const db=await openDatabase(),out={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){out[name]=0;continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);out[name]=await requestAsPromise(tx.objectStore(name).count());await done}return out}
 export async function dumpDecrypted(key){const out={};for(const name of STORE_NAMES)out[name]=await getAllDecrypted(name,key);return out}
 export async function deleteDatabase(){const counts=await rawStoreCounts();if(['records','appointments','payments','patients'].some(n=>counts[n]))throw Error('Exclusão do banco bloqueada: existem dados clínicos ou financeiros.');const db=await openDatabase();try{db.close()}catch{}dbPromise=null;return new Promise((resolve,reject)=>{const req=indexedDB.deleteDatabase(DB_NAME);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Feche outras abas antes de excluir os dados locais.'))})}
+
+// Deliberate logical archive only. Original clinical evidence is never removed.
+export async function authorizeClinicalArchive(store,id,password,reason){
+ assertMutationAllowed();
+ if(!['records','appointments'].includes(store)||!id||runtime.locked||!runtime.key||!runtime.dataReady)throw Error('Cofre ou registro indisponível.');
+ const explanation=String(reason||'').trim();if(explanation.length<10||explanation.length>1000)throw Error('Informe justificativa entre 10 e 1000 caracteres.');
+ if(typeof password!=='string'||!password)throw Error('Confirme a senha do cofre.');
+ const key=runtime.key,vault=await getMeta('vault'),original=await rawRecord(store,id);
+ if(!vault||!original)throw Error('Cofre ou registro não localizado.');
+ const candidate=await deriveKey(password,b64ToBytes(vault.salt),vault.iterations||310000);
+ try{if(!await verifyKey(candidate,vault.verifier))throw Error()}catch{throw Error('Senha incorreta. Nenhum registro foi alterado.')}
+ if(runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Sessão de autenticação mudou.');
+ const target=await decryptJson(key,original.encrypted,store+':'+id);
+ if(target.id!==id)throw Error('Identidade clínica inconsistente.');
+ const at=new Date().toISOString(),eventId='clinical_archive_'+crypto.randomUUID();
+ const value={id:eventId,kind:'clinical-owner-archive-v1',targetStore:store,targetId:id,patientId:target.patientId||'',targetDate:target.date||'',targetTime:target.time||'',reason:explanation,authorizedAt:at,createdAt:at,updatedAt:at,retention:'original-retained'};
+ const encrypted=await encryptJson(key,value,'settings:'+eventId);
+ assertMutationAllowed();if(runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Cofre bloqueado antes da gravação.');
+ const db=await openDatabase(),tx=db.transaction(['meta',store,'settings'],'readwrite'),done=txDone(tx);
+ const savedVault=(await requestAsPromise(tx.objectStore('meta').get('vault')))?.value,prior=await requestAsPromise(tx.objectStore(store).get(id));
+ if(stable(savedVault)!==stable(vault)||stable(prior)!==stable(original)){tx.abort();await done.catch(()=>{});throw Error('Registro mudou durante a autorização. Nenhuma alteração realizada.')}
+ tx.objectStore('settings').add({id:eventId,patientId:value.patientId,updatedAt:at,encrypted,protectedDurable:true});await done;
+ const check=await getDecryptedById('settings',eventId,key);
+ if(stable(check)!==stable(value))throw Error('Falha de conferência do arquivamento.');
+ notifyChange('settings',eventId,'clinical-owner-archive');return check;
+}
