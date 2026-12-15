@@ -47,7 +47,7 @@ function lockApplication(message='Cofre bloqueado.'){
   render();
   toast(message,'success');
 }
-async function saveEntity(store,item,activity=''){const key=vaultKeyRequired();item.updatedAt=nowISO();const idx=data[store].findIndex(x=>x.id===item.id);if(idx>=0)data[store][idx]=item;else data[store].push(item);await putEncrypted(store,item,key);if(activity)await addActivity(activity,{entity:store,patientId:item.patientId||item.id,entityId:item.id});return item}
+async function saveEntity(store,item,activity=''){const key=vaultKeyRequired();item.updatedAt=nowISO();await putEncrypted(store,item,key);const idx=data[store].findIndex(x=>x.id===item.id);if(idx>=0)data[store][idx]=item;else data[store].push(item);if(activity)await addActivity(activity,{entity:store,patientId:item.patientId||item.id,entityId:item.id});return item}
 async function removeEntity(store,id,activity='Exclusão local'){const item=data[store].find(x=>x.id===id);await deleteRecord(store,id);data[store]=data[store].filter(x=>x.id!==id);await addActivity(activity,{entity:store,patientId:item?.patientId||'',entityId:id})}
 async function loadAll(){for(const name of STORE_NAMES)setStore(name,await getAllDecrypted(name,runtime.key));data.audit.sort((a,b)=>String(a.at).localeCompare(String(b.at)));await runMigrations(runtime.key);backupInfo=await backupStatus()}
 function navIcon(id){return ICON[id]?.includes?.('assets/')?`<img class="brain-icon" src="${ICON[id]}" alt="">`:`<span>${ICON[id]||'•'}</span>`}
