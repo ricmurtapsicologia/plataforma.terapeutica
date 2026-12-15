@@ -50,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/private-sync-v260.test.mjs
+          node tests/clinical-durability-v404.test.mjs
           node tests/gemini-identity-v270.test.mjs
           node tests/clinical-source-precedence-v401.test.mjs
           node tests/gemini-mail-receipt-v402.test.mjs

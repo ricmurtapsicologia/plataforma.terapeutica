@@ -18,6 +18,8 @@ try{
   await putEncrypted('payments',payment,key);
   let rejected=false;try{await importRawDatabase(baseline,{expectedLocal:baseline})}catch{rejected=true}
   if(!rejected||(await getDecryptedById('payments',payment.id,key))?.value!==123)throw Error('Concurrent payment was not protected during snapshot replacement');
+  let oldBackupRejected=false;try{await importRawDatabase(baseline)}catch{oldBackupRejected=true}
+  if(!oldBackupRejected||(await getDecryptedById('payments',payment.id,key))?.value!==123)throw Error('Old backup silently removed a payment');
   out.textContent='P0_BROWSER_PERSISTENCE_PASS';
 }catch(error){out.textContent=`P0_BROWSER_PERSISTENCE_FAIL: ${error?.name||'Error'}: ${error?.message||error}`;document.documentElement.dataset.failed='1'}
 </script></body></html>

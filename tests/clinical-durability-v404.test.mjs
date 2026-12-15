@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {durableMergeDecision} from '../assets/js/clinical-durability-policy-v404.mjs';
+const a={id:'a',patientId:'synthetic-p',date:'2099-01-01',time:'19:00',status:'Realizada',attendanceStatus:'Presente',attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-01T20:00:00Z',updatedAt:'2099-01-01T20:00:00Z'};
+const stale={id:'a',patientId:'synthetic-p',date:a.date,time:a.time,status:'Cancelada',source:{type:'google-calendar'},updatedAt:'2099-01-02T10:00:00Z'};
+assert.equal(durableMergeDecision('appointments',a,stale),'local');
+assert.equal(durableMergeDecision('appointments',stale,a),'remote');
+assert.equal(durableMergeDecision('appointments',a,{...stale,attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-02T10:00:00Z'}),'conflict');
+assert.equal(durableMergeDecision('appointments',a,{...stale,paymentReconciled:true}),'conflict');
+const pay={id:'p',patientId:'synthetic-p',date:a.date,value:123,method:'Pix',status:'Pago',updatedAt:'2099-01-02T10:00:00Z'};
+assert.equal(durableMergeDecision('payments',pay,{...pay,status:'Pendente',updatedAt:a.updatedAt}),'local');
+assert.equal(durableMergeDecision('payments',pay,{...pay,status:'Pendente',updatedAt:'2099-01-03T10:00:00Z'}),'conflict');
+assert.equal(durableMergeDecision('payments',pay,{...pay,value:124}),'conflict');
+const draft={id:'r',patientId:'synthetic-p',date:a.date,text:'Registro de demonstração sintético substancial para teste.',status:'Rascunho'};
+assert.equal(durableMergeDecision('records',draft,{...draft,text:'Não há prontuário.'}),'local');
+assert.equal(durableMergeDecision('records',draft,{...draft,patientId:'other'}),'conflict');
+console.log('CLINICAL_DURABILITY_V404_PASS');
