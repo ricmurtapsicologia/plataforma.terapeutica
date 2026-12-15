@@ -63,7 +63,7 @@ async function createPrivateVault(envelope){
   const response=await gfetch(`${UPLOAD_API}/files?${params}`,{method:'POST',headers:{'Content-Type':`multipart/related; boundary=${boundary}`},body:multipartBody(metadataValue,JSON.stringify(envelope),boundary)});
   if(!response.ok)throw storageError(`Google Drive respondeu ${response.status} ao criar o cofre privado.`);
   const meta=await response.json();
-  return{id:meta.id,version:String(meta.version||''),etag:response.headers.get('etag')||'',modifiedTime:meta.modifiedTime||'',size:Number(meta.size||0),envelope};
+  const verified=await readPrivateVault();if(!verified||verified.id!==meta.id||Number(verified.envelope?.revision)!==Number(envelope.revision)||verified.envelope?.payload!==envelope.payload||verified.envelope?.crypto?.iv!==envelope.crypto?.iv)throw storageError('Criação do cofre não confirmada por releitura.','RETRY');return verified;
 }
 
 async function updatePrivateVault(envelope,expected){

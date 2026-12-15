@@ -2,6 +2,7 @@ import {data,runtime,nowISO} from './state.js';
 import {bulkPutEncryptedAtomic,isValidatedRecord,getDecryptedById} from './database.js';
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {normalizeIdentity} from './clinical-intake-core-v310.mjs';
+import {selectPrivateRecoveryAppointment} from './clinical-source-precedence-v401.mjs';
 
 const VERSION='4.0.1';
 const PATCH_PREFIX='RM Clinical Reconciliation Patch';
@@ -64,12 +65,12 @@ async function readPatch(file,token){const url=`https://www.googleapis.com/drive
 // record as a reviewable draft, without modifying any other clinical record.
 function recoveryTarget(patientSpec,spec,patients,appointments,records){
  const wanted=new Set(arr(patientSpec?.names).map(norm).filter(Boolean));
- const people=arr(patients).filter(p=>[...namesOf(p)].some(n=>wanted.has(n)));
+ const people=arr(patients).filter(p=>!p.synthetic&&!p.syntheticCandidate&&p.status!=='Profissional'&&[...namesOf(p)].some(n=>wanted.has(n)));
  if(people.length!==1)return {missingPatient:1};
  const patient=people[0];
- const matches=arr(appointments).filter(a=>a.patientId===patient.id&&a.date===spec.date&&String(a.time||'').slice(0,5)===String(spec.time||'').slice(0,5)&&a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou');
- if(matches.length!==1)return {missingSession:1};
- const appointment=matches[0],sameDate=arr(records).filter(r=>r.patientId===patient.id&&r.date===spec.date);
+ const appointment=selectPrivateRecoveryAppointment(patient.id,spec,appointments);
+ if(!appointment)return {missingSession:1};
+ const sameDate=arr(records).filter(r=>r.patientId===patient.id&&r.date===spec.date);
  if(sameDate.some(r=>isValidatedRecord(r)||(String(r.text||'').trim()&&String(r.text).trim()!=='Não há prontuário.')))return {preserved:1};
  if(sameDate.some(r=>r.time&&String(r.time).slice(0,5)!==String(spec.time).slice(0,5)&&!linkedTo(r,appointment)))return {missingSession:1};
  const linked=arr(records).filter(r=>r.patientId===patient.id&&linkedTo(r,appointment));
