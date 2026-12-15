@@ -181,11 +181,12 @@ function validatedRecordUnchanged(before,after){
 async function rawRecord(store,id){const db=await openDatabase(),tx=db.transaction(store,'readonly'),done=txDone(tx),row=await requestAsPromise(tx.objectStore(store).get(id));await done;return row||null}
 const DURABLE_STORES=new Set(['records','appointments','payments','settings']);
 const isClinicalArchive=v=>v?.kind==='clinical-owner-archive-v1';
+const present=v=>['Presente','Compareceu'].includes(v?.attendanceStatus);
 export function isDurableClinicalValue(store,value){
  if(!value)return false;
  if(store==='settings')return isClinicalArchive(value);
  if(store==='records')return isValidatedRecord(value)||(!isPlaceholderRecord(value)&&Boolean(String(value.text||'').trim()));
- if(store==='appointments')return evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
+ if(store==='appointments')return present(value)||evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
  if(store==='payments')return value.status==='Pago';
  return false;
 }
@@ -197,7 +198,8 @@ async function protectValidatedWrite(store,value,key){
   if(store==='settings'&&isClinicalArchive(before))throw Error('Registro de arquivamento clínico imutável.');
   if(store==='records'&&!validatedRecordUnchanged(before,value))throw Error('Prontuário validado é imutável. Acrescente um adendo.');
   if(store==='records'&&isDurableClinicalValue(store,before)&&!isDurableClinicalValue(store,value))throw Error('Prontuário existente não pode retornar a vazio ou marcador.');
-  if(store==='appointments'&&((evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
+  if(store==='appointments'&&((present(before)&&(!present(value)||value.status==='Cancelada'))||(evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
+  if(store==='appointments'&&(present(before)||evidenceRank(before)>=2)&&['patientId','date','time'].some(k=>before[k]&&String(before[k])!==String(value[k]||'')))throw Error('Sessão realizada não pode ser remarcada ou reatribuída automaticamente.');
   if(store==='payments'&&before.status==='Pago'&&value.status!=='Pago')throw Error('Pagamento confirmado não pode ser revertido automaticamente.');
  }
  return raw;
