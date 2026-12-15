@@ -196,7 +196,7 @@ function decorateSettingsHealth(){
   </div>
   <div class="small muted mt-12">Erros nesta sessão — sync: ${metrics.syncErrors}; agenda: ${metrics.calendarErrors}; Gemini: ${metrics.geminiErrors}.</div>
   <div class="small muted mt-8">${String(lastError).replace(/[<>]/g,'')}</div>
-  `;
+  ${document.getElementById('rm-settings-advanced-v408')?'':'<div class="flex gap-8 wrap mt-16"><button class="btn secondary" data-action="run-diagnostics">Executar diagnóstico</button></div>'}`;
   if(card.__rmHealthMarkup!==healthMarkup){card.innerHTML=healthMarkup;card.__rmHealthMarkup=healthMarkup;}
 }
 
