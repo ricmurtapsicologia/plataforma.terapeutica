@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {transcriptEvidence,evidenceRank,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,calendarCanMove} from '../assets/js/clinical-source-precedence-v401.mjs';
+import {transcriptEvidence,evidenceRank,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,calendarCanMove,transcriptSeconds,groupTranscriptFragments} from '../assets/js/clinical-source-precedence-v401.mjs';
 import {transitionAttendance} from '../assets/js/agenda-domain-v330.mjs';
 const at='2026-01-15T22:00:00Z',entry={patientId:'p-synthetic',fileId:'test-file',meetingDate:'2026-01-15',meetingTime:'19:00'};
 const a={id:'a',patientId:entry.patientId,date:entry.meetingDate,time:'19:00',status:'Cancelada',attendanceStatus:'Desmarcou'};
@@ -42,3 +42,18 @@ assert.deepEqual(parsed.labels,['profissional exemplo','paciente exemplo']);
 assert.equal(parsed.summary.includes('Relato sintético'),true);
 assert.equal(parsed.summary.includes('Boa noite'),false);
 assert.equal(transcriptEvidence(modern,'Reunião - Anotações do Gemini',false,'Outro Profissional').valid,false);
+
+const part=(fileId,meetingTime,durationSeconds,patientId='p-synthetic')=>({fileId,meetingDate:'2026-01-15',meetingTime,durationSeconds,patientId});
+assert.equal(transcriptSeconds('A transcrição foi encerrada após 00:54:34'),3274);
+assert.equal(transcriptSeconds('19:00:00'),0);
+assert.equal(transcriptSeconds('A transcrição foi encerrada após 00:99:00'),0);
+const first=part('f1','19:00',1200),second=part('f2','19:22',2100);
+assert.deepEqual(groupTranscriptFragments([second,first]).map(g=>g.map(x=>x.fileId)),[['f1','f2']]);
+assert.equal(groupTranscriptFragments([first,{...second,patientId:'other'}]).length,2);
+assert.equal(groupTranscriptFragments([first,{...second,meetingDate:'2026-01-16'}]).length,2);
+assert.equal(groupTranscriptFragments([first,{...second,meetingTime:'19:40'}]).length,2);
+assert.equal(groupTranscriptFragments([first,{...second,durationSeconds:0}]).length,2);
+assert.equal(groupTranscriptFragments([part('a','19:00',3300),part('b','20:00',3300)]).length,2);
+assert.equal(groupTranscriptFragments([part('a','19:00',3300),part('b','20:03',3400,'other')]).length,2);
+assert.equal(groupTranscriptFragments([first,{...second,meetingTime:'19:02'}]).length,2);
+console.log('CLINICAL_TRANSCRIPT_FRAGMENT_REGRESSION_PASS');
