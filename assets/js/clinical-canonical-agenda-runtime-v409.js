@@ -23,7 +23,7 @@ async function loadPrivatePolicy(){
 }
 const merge=(store,values)=>{const current=[...arr(data[store])];for(const row of values){const i=current.findIndex(x=>x.id===row.id);if(i>=0)current[i]=row;else current.push(row);}data[store]=current;};
 async function runCanonicalAgenda({force=false}={}){
- if(running||runtime.locked||!runtime.key||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying||syncBlocked)return false;
+ if(running)return false;if(runtime.locked||!runtime.key||!runtime.dataReady||runtime.integrityBlocked||globalThis.__rmSyncApplying||syncBlocked){report('attention','Cofre ou sincronização pendente; horários preservados.');return false;}
  if(!force&&Date.now()-lastRun<300000)return false;
  running=true;lastRun=Date.now();const key=runtime.key;
  try{
@@ -52,14 +52,14 @@ async function runCanonicalAgenda({force=false}={}){
    status.created=created;status.cancelled=cancelled;status.blocked=plan.blocked.length+failed.length;
    report(status.blocked?'attention':'ok',created+' agendamentos criados, '+cancelled+' horários indevidos cancelados; '+status.blocked+' pendências preservadas para conferência.');
   }finally{globalThis.__rmSyncApplying=previous;}
-  document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'appointments',kind:'canonical-agenda-v409',at:nowISO(),verified:true}}));window.__rmRender?.();
+  if(cacheChanged||status.created||status.cancelled||plan.patientWrites.length){document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'appointments',kind:'canonical-agenda-v409',at:nowISO(),verified:true}}));window.__rmRender?.();}
   return true;
  }catch(error){report('error',String(error?.message||'Falha na conferência da agenda canônica.'));return false;}finally{running=false;}
 }
 function queue(force=false,delay=1600){clearTimeout(timer);timer=setTimeout(()=>void runCanonicalAgenda({force}),delay);}
 document.addEventListener('rm:data-ready',()=>queue(true));
 document.addEventListener('rm:google-workspace-authorized',()=>queue(true));
-document.addEventListener('rm:sync-status',e=>{syncBlocked=e.detail?.status==='conflict'&&!e.detail?.financialOnly;if(e.detail?.status==='synced')queue();});
+document.addEventListener('rm:sync-status',e=>{if(e.detail?.status==='conflict')syncBlocked=!e.detail?.financialOnly;else if(e.detail?.status==='synced'){syncBlocked=false;queue();}});
 window.addEventListener('focus',()=>queue());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)queue();});
 window.addEventListener('click',e=>{const button=e.target.closest?.('[data-action="canonical-agenda-v409"]');if(!button||!e.isTrusted)return;e.preventDefault();e.stopImmediatePropagation();queue(true,0);},true);
