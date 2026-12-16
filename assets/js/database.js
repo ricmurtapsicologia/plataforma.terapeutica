@@ -1,7 +1,8 @@
-import {STORE_NAMES,SCHEMA_VERSION,runtime} from './state.js';
+import {STORE_NAMES,SCHEMA_VERSION,runtime,data} from './state.js';
 import {durableMergeDecision} from './clinical-durability-policy-v404.mjs';
 import {isSubstantiveRecord,isPlaceholderRecord,isExplicitTestArtifact} from './clinical-documentation-policy-v374.mjs';
 import {evidenceRank} from './clinical-source-precedence-v401.mjs';
+import {assertCanonicalPlannedSlot,hasClinicalEvidence,POLICY_CACHE_ID} from './clinical-canonical-agenda-v409.mjs';
 import {encryptJson,decryptJson,bytesToB64,b64ToBytes,randomBytes,deriveKey,makeVerifier,verifyKey} from './crypto.js';
 
 const DB_NAME='richelmy-plataforma-db-v2';
@@ -198,6 +199,7 @@ async function protectValidatedWrite(store,value,key){
   if(store==='settings'&&isClinicalArchive(before))throw Error('Registro de arquivamento clínico imutável.');
   if(store==='records'&&!validatedRecordUnchanged(before,value))throw Error('Prontuário validado é imutável. Acrescente um adendo.');
   if(store==='records'&&isDurableClinicalValue(store,before)&&!isDurableClinicalValue(store,value))throw Error('Prontuário existente não pode retornar a vazio ou marcador.');
+  if(store==='appointments'&&value.canonicalScheduleExcluded===true&&before.canonicalScheduleExcluded!==true&&hasClinicalEvidence(before,[...(data.records||[]),...(data.payments||[])]))throw Error('Horário com evidência clínica preservado; não pode ser cancelado pela política.');
   if(store==='appointments'&&before.canonicalScheduleExcluded===true&&(value.canonicalScheduleExcluded!==true||value.status!=='Cancelada'))throw Error('Horário não canônico cancelado; não pode ser reativado automaticamente.');
   if(store==='appointments'&&((present(before)&&(!present(value)||value.status==='Cancelada'))||(evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
   if(store==='appointments'&&(present(before)||evidenceRank(before)>=2)&&['patientId','date','time'].some(k=>before[k]&&String(before[k])!==String(value[k]||'')))throw Error('Sessão realizada não pode ser remarcada ou reatribuída automaticamente.');
@@ -249,6 +251,7 @@ export async function reconcileValidatedSnapshots(local,remote,key){
 }
 async function prepareEncryptedRow(storeName,value,key){
   validateWrite(storeName,value);
+  if(storeName==='appointments')assertCanonicalPlannedSlot({row:value,policy:(data.settings||[]).find(x=>x.id===POLICY_CACHE_ID)?.policy,patients:data.patients||[]});
   if(storeName==='patients'&&isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
   const previousRecord=await protectValidatedWrite(storeName,value,key);
   const aad=`${storeName}:${value.id}`;
