@@ -31,7 +31,7 @@ export function isolatePaymentConflicts(local,remote,keys,stores){
 export function isolateDurableConflicts(local,remote,keys,stores){
  if(!keys.length)return null;
  const localTombs=latestTombstones(local),remoteTombs=latestTombstones(remote);
- for(const k of keys){const p=parseConflictKey(k);if(!p||!['records','appointments','payments'].includes(p.store)||localTombs.has(k)||remoteTombs.has(k))return null;
+ for(const k of keys){const p=parseConflictKey(k);if(!p||!['records','appointments','payments','formulations'].includes(p.store)||localTombs.has(k)||remoteTombs.has(k))return null;
  const a=entityState(local,p.store,p.id),b=entityState(remote,p.store,p.id);if(a.kind!=='r'||b.kind!=='r')return null;}
  const merged=mergeSnapshots(local,remote,stores),localResult=structuredClone(merged),remoteResult=structuredClone(merged);
  for(const k of keys){const {store,id}=parseConflictKey(k);for(const [target,source] of [[localResult,local],[remoteResult,remote]]){target.stores[store]=[...(target.stores[store]||[]).filter(x=>x.id!==id),entityState(source,store,id).row];target.meta.syncTombstones=(target.meta.syncTombstones||[]).filter(t=>tombstoneKey(t)!==k);}}
