@@ -60,8 +60,8 @@ function findAppointment(patientId,date,time){
 }
 function sourceFileId(row){return row?.source?.fileId||row?.gemini?.fileId||''}
 function upsertLocal(store,row){const list=data[store]||(data[store]=[]),i=list.findIndex(x=>x?.id===row.id);if(i>=0)list[i]=row;else list.push(row)}
-async function saveLocal(store,row){upsertLocal(store,row);await putEncrypted(store,row,runtime.key)}
-async function removeLocal(store,id){data[store]=arr(data[store]).filter(x=>x?.id!==id);await deleteRecord(store,id)}
+async function saveLocal(store,row){await putEncrypted(store,row,runtime.key);upsertLocal(store,row)}
+async function removeLocal(store,id){await deleteRecord(store,id);data[store]=arr(data[store]).filter(x=>x?.id!==id)}
 function sanitizeText(raw=''){return String(raw||'').replace(/\r/g,'').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim()}
 function section(raw,startLabels,endLabels=[]){
   const text=String(raw||'');
@@ -222,19 +222,13 @@ document.addEventListener('click',event=>{
   const select=event.target.closest?.('[data-action="select-patient"]');if(select){document.body.classList.remove('rm-patient-focused');return}
   const choose=event.target.closest?.('[data-action="choose-patient"]');if(choose){document.body.classList.remove('rm-patient-focused');return}
 });
-window.addEventListener('click',event=>{
-  const el=event.target.closest?.('[data-action]');if(!el)return;const action=el.dataset.action;
-  if(action==='gemini-review-hub-v270'){event.preventDefault();event.stopImmediatePropagation();void openReviewHub();return}
-  if(action==='gemini-review-link-v270'||action==='rm-policy-link'){event.preventDefault();event.stopImmediatePropagation();void openPatientPicker(el.dataset.fileId||'');return}
-  if(action==='rm-policy-save-link'){event.preventDefault();event.stopImmediatePropagation();void saveManualLink(el.dataset.fileId||'',el.dataset.patientId||'').catch(err=>toast(err.message,'error'));return}
-  if(action==='rm-policy-dismiss'){event.preventDefault();event.stopImmediatePropagation();void dismissManual(el.dataset.fileId||'').catch(err=>toast(err.message,'error'));return}
-  if(action==='gemini-reconcile-v270'){event.preventDefault();event.stopImmediatePropagation();void(async()=>{await reconcileGemini({force:true,quiet:true,reason:'manual-v280'});await runPolicy({quiet:false})})()}
-},true);
+// Legacy manifest is retained for audit, but does not replay clinical writes or intercept the canonical Gmail controls.
+
 document.addEventListener('rm:rendered',()=>scheduleDecorate());
 document.addEventListener('rm:app-ready',()=>scheduleDecorate(80));
-document.addEventListener('rm:data-ready',()=>{scheduleDecorate(80);queuePolicy(500,{quiet:true})});
-document.addEventListener('rm:sync-status',e=>{if(['synced','connected','ok'].includes(e.detail?.status))queuePolicy(900,{quiet:true})});
-document.addEventListener('rm:local-data-changed',e=>{if(e.detail?.kind==='gemini-materialize-v270')queuePolicy(120,{quiet:true})});
-ensureStyles();if(runtime.dataReady&&!runtime.locked)queuePolicy(500,{quiet:true});
+document.addEventListener('rm:data-ready',()=>scheduleDecorate(80));
 
-window.__rmClinicalAuditPolicy={version:POLICY_VERSION,run:runPolicy,uxVersion:UX_VERSION};
+
+ensureStyles();
+
+window.__rmClinicalAuditPolicy={version:POLICY_VERSION,run:async()=>({ok:true,legacyReadOnly:true}),uxVersion:UX_VERSION};
