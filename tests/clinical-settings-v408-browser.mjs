@@ -50,5 +50,19 @@ try{
  await click('#modal-root [data-action=close-modal]');
  await click('#rm-clinical-central-v408 [data-action=export-backup]');
  await wait(()=>ev('(async()=>{const {getMeta}=await import("./assets/js/database.js");return Boolean(await getMeta("lastBackupAt"));})()'),'trusted backup button');
+ const replacement=await ev(`(async()=>{
+  const db=await import('./assets/js/database.js'),{runtime,STORE_NAMES}=await import('./assets/js/state.js'),cryptoApi=await import('./assets/js/crypto.js');
+  const old=await db.exportRawDatabase(),password='synthetic-notebook-password',salt=cryptoApi.randomBytes(16),key=await cryptoApi.deriveKey(password,salt,310000);
+  const payload={format:'rm-local-backup',version:4,exportedAt:new Date().toISOString(),meta:{vault:{salt:cryptoApi.bytesToB64(salt),iterations:310000,verifier:await cryptoApi.makeVerifier(key)},syncTombstones:[]},stores:Object.fromEntries(STORE_NAMES.map(n=>[n,[]]))};
+  const p={id:'synthetic-principal-only',name:'Synthetic principal',patientId:'',updatedAt:new Date().toISOString()};
+  payload.stores.patients=[{id:p.id,patientId:'',updatedAt:p.updatedAt,encrypted:await cryptoApi.encryptJson(key,p,'patients:'+p.id)}];
+  let denied=false;try{await db.replaceLocalFromPrincipalBackup(payload,'wrong',{confirmed:true,expectedLocal:old})}catch{denied=true}
+  const unchanged=db.sameLocalSnapshot(old,await db.exportRawDatabase());
+  const result=await db.replaceLocalFromPrincipalBackup(payload,password,{confirmed:true,expectedLocal:old});
+  const archive=await db.latestPrincipalReplacementArchive(),active=await db.exportRawDatabase();
+  return {denied,unchanged,archived:db.sameLocalSnapshot(old,archive),equivalent:db.sameLocalSnapshot(payload,active),patients:result.counts.patients};
+ })()`);
+ assert.deepEqual(replacement,{denied:true,unchanged:true,archived:true,equivalent:true,patients:1});
+ console.log('PRINCIPAL_REPLICA_RESTORE_PASS');
  console.log('CLINICAL_SETTINGS_V408_BROWSER_PASS: canonical modules, audit, missing permission, Gmail fixture recovery, idempotence, backup');
 }finally{socket?.close();chrome.kill();await sleep(500);await fs.rm(profile,{recursive:true,force:true}).catch(()=>{});}
