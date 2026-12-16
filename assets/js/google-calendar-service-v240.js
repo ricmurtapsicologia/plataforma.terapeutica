@@ -39,21 +39,20 @@ async function deleteEvent(value){
   const appointment=value&&typeof value==='object'?value:null,id=appointment?.id||value;
   const eid=String(appointment?.calendarEventId||'').trim()||await eventIdFor(id);
   const r=await gfetch(`${BASE}/${encodeURIComponent(eid)}?sendUpdates=none`,{method:'DELETE'});
-  if(!r.ok&&r.status!==404)throw new Error(`Google Agenda respondeu ${r.status}.`);
+  if(!r.ok&&![404,410].includes(r.status))throw new Error(`Google Agenda respondeu ${r.status}.`);
   mirrorDelete(id);removePending(id);
 }
 
 async function upsert(a){
   if(!a?.id||!a.date||!a.time)return;
-  if(a.status==='Cancelada'||a.attendanceStatus==='Desmarcou'){if(getMirror().has(a.id)||a.calendarEventId)await deleteEvent(a);return}
+  if(a.status==='Cancelada'||a.attendanceStatus==='Desmarcou'||a.canonicalScheduleExcluded===true){if(getMirror().has(a.id)||a.calendarEventId)await deleteEvent(a);return}
   const deterministic=await eventIdFor(a.id),existingId=String(a.calendarEventId||'').trim(),payload=eventPayload(a);
-  let r;
-  if(existingId){
-    r=await gfetch(`${BASE}/${encodeURIComponent(existingId)}?sendUpdates=none&conferenceDataVersion=1`,{method:'PATCH',body:JSON.stringify(payload)});
-    if(r.status===404)r=await gfetch(`${BASE}?sendUpdates=none&conferenceDataVersion=1`,{method:'POST',body:JSON.stringify({id:deterministic,...payload})});
-  }else{
+  const patch=id=>gfetch(`${BASE}/${encodeURIComponent(id)}?sendUpdates=none&conferenceDataVersion=1`,{method:'PATCH',body:JSON.stringify(payload)});
+  let r=await patch(existingId||deterministic);
+  if(existingId&&existingId!==deterministic&&[404,410].includes(r.status))r=await patch(deterministic);
+  if([404,410].includes(r.status)){
     r=await gfetch(`${BASE}?sendUpdates=none&conferenceDataVersion=1`,{method:'POST',body:JSON.stringify({id:deterministic,...payload})});
-    if(r.status===409)r=await gfetch(`${BASE}/${encodeURIComponent(deterministic)}?sendUpdates=none&conferenceDataVersion=1`,{method:'PATCH',body:JSON.stringify(payload)});
+    if(r.status===409)r=await patch(deterministic);
   }
   if(!r.ok)throw new Error(`Google Agenda respondeu ${r.status}.`);
   mirrorAdd(a.id);removePending(a.id);
