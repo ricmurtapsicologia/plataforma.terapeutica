@@ -88,22 +88,9 @@ async function listCalendarEvents(token){
 }
 
 function applyCalendarSlot(appointment,eventId,parts){
-  let changed=false;
-  if(String(appointment.calendarEventId||'')!==String(eventId)){
-    appointment.calendarEventId=String(eventId);
-    appointment.calendarImportedAt=nowISO();
-    changed=true;
-  }
-  if(calendarCanMove(appointment)){
-    if(appointment.date!==parts.date){appointment.date=parts.date;changed=true}
-    if(appointment.time!==parts.time){appointment.time=parts.time;changed=true}
-    if(Number(appointment.duration||50)!==Number(parts.duration)){appointment.duration=parts.duration;changed=true}
-  }
-  if(changed){
-    appointment.calendarReconciledAt=nowISO();
-    appointment.updatedAt=nowISO();
-  }
-  return changed;
+  // Calendar only links an exact existing appointment; it is not a source of dates or attendance.
+  if(appointment.status==='Cancelada'||appointment.date!==parts.date||appointment.time!==parts.time||appointment.canonicalScheduleExcluded||appointment.calendarEventId)return false;
+  appointment.calendarEventId=String(eventId);appointment.calendarImportedAt=nowISO();appointment.updatedAt=nowISO();return true;
 }
 
 function stableLinkedAppointment(event){
@@ -136,9 +123,9 @@ async function reconcileCalendarDates({force=false}={}){
       const stable=stableLinkedAppointment(event);
       if(stable){
         if(stable.patientId!==patient.id||stable.status==='Cancelada'||stable.attendanceStatus==='Desmarcou')continue;
-        if(applyCalendarSlot(stable,event.id,parts)){
-          changes.push(stable);
-          rescheduled+=1;
+        const copy={...stable};if(applyCalendarSlot(copy,event.id,parts)){
+          changes.push(copy);
+          linked+=1;
         }
         continue;
       }
@@ -147,40 +134,18 @@ async function reconcileCalendarDates({force=false}={}){
       if(sameSlot.length>1)continue;
       const existing=sameSlot[0];
       if(existing){
-        if(applyCalendarSlot(existing,event.id,parts)){
-          changes.push(existing);
+        const copy={...existing};if(applyCalendarSlot(copy,event.id,parts)){
+          changes.push(copy);
           linked+=1;
         }
         continue;
       }
 
-      // A calendar slot alone does not prove attendance. Never import future or inactive scheduling as a completed encounter.
-      if(new Date(parts.date+'T'+parts.time+':00')>=new Date()||['Inativo','Encerrado','Arquivado'].includes(patient.status))continue;
-      // Calendar metadata is not proof of attendance.
-      const timestamp=nowISO();
-      const appointment={
-        id:uid('appt'),
-        patientId:patient.id,
-        date:parts.date,
-        time:parts.time,
-        duration:parts.duration,
-        status:'Agendada',
-        attendanceStatus:'',
-        source:{type:'google-calendar'},
-        attendanceEvidence:'calendar',
-        modality:'On-line',
-        calendarEventId:String(event.id),
-        calendarImportedAt:timestamp,
-        createdAt:timestamp,
-        updatedAt:timestamp
-      };
-      data.appointments.push(appointment);
-      changes.push(appointment);
-      created+=1;
+      // Calendar-only events cannot create clinical sessions or set canonical dates.
     }
     if(changes.length){
       globalThis.__rmSyncApplying=true;
-      try{await bulkPutEncrypted('appointments',changes,runtime.key)}finally{globalThis.__rmSyncApplying=false}
+      try{await bulkPutEncrypted('appointments',changes,runtime.key);const changed=new Map(changes.map(a=>[a.id,a]));data.appointments=arr(data.appointments).map(a=>changed.get(a.id)||a);}finally{globalThis.__rmSyncApplying=false}
       document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'appointments',id:'',kind:'calendar-reconcile',at:nowISO()}}));
       window.__rmRender?.();
     }
