@@ -61,7 +61,7 @@ async function sendAudit(){
 }
 document.addEventListener('rm:rendered',()=>setTimeout(decorate,0));
 document.addEventListener('rm:data-ready',decorate);
-document.addEventListener('click',async event=>{
+window.addEventListener('click',async event=>{
  const el=event.target.closest?.('[data-action]'),action=el?.dataset.action;
  if(!['vault-gateway-patient-v406','vault-gateway-all-v406','vault-gateway-copy-v406','vault-gateway-mail-v406'].includes(action))return;
  event.preventDefault();event.stopImmediatePropagation();if(!event.isTrusted||busy)return;busy=true;const status=()=>document.getElementById('rm-vault-audit-status');if(status())status().textContent='Auditando cofre local…';
@@ -73,7 +73,7 @@ document.addEventListener('click',async event=>{
 },true);
 
 let archiveBusy=false;
-document.addEventListener('click',async event=>{
+window.addEventListener('click',async event=>{
  const el=event.target.closest?.('[data-action]'),action=el?.dataset.action;
  if(!['clinical-archive-request-v407','clinical-archive-confirm-v407'].includes(action))return;
  event.preventDefault();event.stopImmediatePropagation();if(!event.isTrusted||archiveBusy)return;
