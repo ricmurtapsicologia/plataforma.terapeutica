@@ -24,10 +24,10 @@ function qValue(value){return String(value).replace(/\\/g,'\\\\').replace(/'/g,"
 
 // Enumerate all marked or canonically named vaults in the authorized app-data space.
 async function listVaultsWithToken(token){
- const files=[],seen=new Set();let pageToken='';
+ const files=[],seen=new Set(),pages=new Set();let pageToken='';
  do{
   const params=new URLSearchParams({spaces:'appDataFolder',q:"trashed=false and (name='"+qValue(PRIVATE_VAULT_NAME)+"' or appProperties has { key='rmType' and value='clinical-vault' })",fields:`nextPageToken,files(${FILE_FIELDS})`,pageSize:'100'});
-  if(pageToken)params.set('pageToken',pageToken);
+  if(pageToken){if(pages.has(pageToken))throw storageError('Paginação repetida no inventário.','STORAGE');pages.add(pageToken);params.set('pageToken',pageToken);}
   const response=await fetch(`${DRIVE_API}/files?${params}`,{headers:{Authorization:'Bearer '+token},cache:'no-store'});
   if(!response.ok)throw storageError('Google Drive respondeu '+response.status+' ao inventariar cofres.',response.status===401||response.status===403?'REAUTHORIZE':'STORAGE');
   const body=await response.json();
@@ -56,7 +56,7 @@ export async function inspectPrivateVaultInventory(){
   const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(file.id)))).slice(0,10).map(x=>x.toString(16).padStart(2,'0')).join('');
   const res=await fetch(DRIVE_API+'/files/'+encodeURIComponent(file.id)+'?alt=media',{headers,cache:'no-store'});
   let revision=null,readable=false;
-  if(res.ok){try{const envelope=await res.json();const rev=Number(envelope?.revision);if(envelope?.format==='rm-clinic-sync-v2'&&Number.isSafeInteger(rev)&&rev>0){revision=rev;readable=true}}catch{}}
+  if(res.ok){try{const envelope=await res.json();const rev=Number(envelope?.revision);if(envelope?.format==='rm-clinic-sync-v2'&&Number(envelope.version)===2&&Number.isSafeInteger(rev)&&rev>0){revision=rev;readable=true}}catch{}}
   vaults.push({fingerprint,revision,readable,modifiedTime:String(file.modifiedTime||'')});
  }
  const current=await authorization();if(current.token!==auth.token)throw storageError('A conta autorizada mudou durante o diagnóstico.','RETRY');
