@@ -81,7 +81,7 @@ function decoratePatient() {
 }
 function decorateSettings(){
   if (runtime.locked||!runtime.dataReady||runtime.route!=='settings') return;
-  const host=document.querySelector('#settings-content')||document.querySelector('.content');
+  const host=document.getElementById('rm-settings-advanced-v408')||document.querySelector('#settings-content')||document.querySelector('.content');
   if (!host) return;
   host.querySelector('#rm-clinical-value-settings-v390')?.remove();
   const card=document.createElement('section');card.id='rm-clinical-value-settings-v390';card.className='card mt-16';

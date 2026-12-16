@@ -98,12 +98,13 @@ export const RUNTIME_PHASES=[
 
 export const RUNTIME_MODULE_COUNT=RUNTIME_PHASES.reduce((total,phase)=>total+phase.modules.length,0);
 
-export async function loadClinicalRuntime({version='3.7.5',revision='clinical-durability-v404',onError=()=>{}}={}){
+export async function loadClinicalRuntime({version='3.7.5',revision='clinical-runtime-v408',onError=()=>{}}={}){
   const results=[];
   for(const phase of RUNTIME_PHASES){
     for(const [path,label] of phase.modules){
       try{
-        await import(path==='../clinical-reconcile-v270.js'?path:`${path}?v=${encodeURIComponent(version)}&rev=${encodeURIComponent(revision)}`);
+        // One canonical module URL, including modules also imported statically by peers.
+        await import(path);
         results.push({phase:phase.id,path,label,ok:true});
       }catch(error){
         onError({phase:phase.id,path,label,error});

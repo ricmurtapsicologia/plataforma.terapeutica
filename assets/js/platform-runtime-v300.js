@@ -186,7 +186,7 @@ function decorateSettingsHealth(){
   if(runtime.locked||runtime.route!=='settings')return;
   const main=document.getElementById('main-content');if(!main)return;
   let card=document.getElementById('rm-v3-platform-health');
-  if(!card){card=document.createElement('section');card.id='rm-v3-platform-health';card.className='card mt-16';main.appendChild(card)}
+  if(!card){card=document.createElement('section');card.id='rm-v3-platform-health';card.className='card mt-16';(document.getElementById('rm-settings-advanced-v408')||main).appendChild(card)}
   const lastError=metrics.lastUnhandled||metrics.lastError||'Nenhum erro não tratado registrado nesta sessão.';
   const healthMarkup=`<div class="card-title"><div><div class="eyebrow">Plataforma ${APP_VERSION}</div><h3 class="mb-0">Saúde da plataforma</h3></div><span class="badge">Runtime v${RUNTIME_VERSION}</span></div>
   <div class="grid grid-3 mt-12">
@@ -196,7 +196,7 @@ function decorateSettingsHealth(){
   </div>
   <div class="small muted mt-12">Erros nesta sessão — sync: ${metrics.syncErrors}; agenda: ${metrics.calendarErrors}; Gemini: ${metrics.geminiErrors}.</div>
   <div class="small muted mt-8">${String(lastError).replace(/[<>]/g,'')}</div>
-  <div class="flex gap-8 wrap mt-16"><button class="btn secondary" data-action="run-diagnostics">Executar diagnóstico</button></div>`;
+  ${document.getElementById('rm-settings-advanced-v408')?'':'<div class="flex gap-8 wrap mt-16"><button class="btn secondary" data-action="run-diagnostics">Executar diagnóstico</button></div>'}`;
   if(card.__rmHealthMarkup!==healthMarkup){card.innerHTML=healthMarkup;card.__rmHealthMarkup=healthMarkup;}
 }
 

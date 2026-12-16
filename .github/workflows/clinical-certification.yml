@@ -72,6 +72,12 @@ jobs:
           printf '%s\n' "$ui_stability_html"
           grep -q 'UI_STABILITY_V392_BROWSER_PASS' <<<"$ui_stability_html" || { cat /tmp/rm-ui-stability.log || true; cat /tmp/rm-http.log || true; exit 1; }
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test clinical settings using trusted browser clicks
+        run: node tests/clinical-settings-v408-browser.mjs "${{ steps.chrome.outputs.bin }}"
+
   lighthouse:
     runs-on: ubuntu-latest
     steps:
