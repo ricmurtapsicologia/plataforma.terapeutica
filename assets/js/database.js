@@ -242,7 +242,7 @@ export async function reconcileValidatedSnapshots(local,remote,key){
    // Keep every other field, including provenance, identity, status and addenda.
    const stripClock=v=>Object.fromEntries(Object.entries(v).filter(([k])=>k!=='updatedAt'));
    const equivalent=stable(stripClock(av))===stable(stripClock(bv));
-   const decision=equivalent?(String(b.updatedAt||'')>String(a.updatedAt||'')?'remote':'local'):store==='formulations'?'conflict':durableMergeDecision(store,av,bv);
+   const decision=equivalent?(String(b.updatedAt||'')>String(a.updatedAt||'')?'remote':'local'):store==='formulations'?'normal':durableMergeDecision(store,av,bv);
    if(decision==='conflict')domainConflicts.push(store+':'+id);
    if(decision==='local'||decision==='remote'){const chosen=decision==='local'?a:b;left.set(id,chosen);right.set(id,chosen)}
   }
