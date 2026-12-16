@@ -6,7 +6,7 @@ const day=x=>Date.parse(x+'T12:00:00Z')/86400000;
 const iso=n=>new Date(n*86400000).toISOString().slice(0,10);
 export function hasClinicalEvidence(a,related=[]){
  const key=a.clinicalSessionId||a.id;
- return evidenceRank(a)>=2||['Presente','Compareceu','Faltou'].includes(a.attendanceStatus)||Boolean(a.attendanceUpdatedAt||a.paymentReconciled||a.sessionStartedAt||a.sessionEndedAt||a.clinicalSessionState||a.gemini?.fileId||a.source?.fileId)||related.some(r=>r.appointmentId===a.id||arr(r.appointmentIds).includes(a.id)||r.clinicalSessionId===key||(r.patientId===a.patientId&&r.date===a.date&&(!r.time||r.time===a.time)));
+ return evidenceRank(a)>=2||['Presente','Compareceu','Faltou'].includes(a.attendanceStatus)||Boolean(a.attendanceUpdatedAt||a.paymentReconciled||a.sessionStartedAt||a.sessionEndedAt||['Encerrada','Em atendimento'].includes(a.clinicalSessionState)||a.gemini?.fileId||a.source?.fileId)||related.some(r=>r.appointmentId===a.id||arr(r.appointmentIds).includes(a.id)||r.clinicalSessionId===key||(r.patientId===a.patientId&&r.date===a.date&&(!r.time||r.time===a.time)));
 }
 export function validRule(r){return Array.isArray(r.patientNames)&&r.patientNames.length>0&&/^\d{4}-\d{2}-\d{2}$/.test(r.anchorDate)&&Number.isFinite(day(r.anchorDate))&&new Date(r.anchorDate+'T12:00:00Z').getUTCDay()===r.weekday&&/^([01]\d|2[0-3]):[0-5]\d$/.test(r.time)&&[1,2].includes(r.intervalWeeks);}
 export function canonicalSlot(r,date,time){return validRule(r)&&time===r.time&&Number.isFinite(day(date))&&(day(date)-day(r.anchorDate))% (7*r.intervalWeeks)===0;}
