@@ -352,7 +352,7 @@ export async function getAllDecrypted(storeName,key){
       if(blocked)throw blocked;
     }
   }
-  if(storeName==='patients'&&decoded.some(isRetiredSyntheticPatient)){const result=await purgeRetiredPatientsBeforeRead(key);if(result?.removed>0)return getAllDecrypted(storeName,key);return decoded.filter(p=>!isRetiredSyntheticPatient(p));}
+  if(storeName==='patients'&&decoded.some(isRetiredSyntheticPatient)){const result=await purgeRetiredPatientsBeforeRead(key);if(Number(result)>0)return getAllDecrypted(storeName,key);return decoded.filter(p=>!isRetiredSyntheticPatient(p));}
   return decoded;
 }
 export async function deleteRecord(storeName,id,{permanent=false}={}){assertMutationAllowed();if(!STORE_NAMES.includes(storeName)||!id)throw Error('Identificador de exclusão inválido.');const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),current=await readTombstonesIn(tx);const row=await requestAsPromise(tx.objectStore(storeName).get(id));if(DURABLE_STORES.has(storeName)&&row){tx.abort();await done.catch(()=>{});const value=await decryptJson(runtime.key,row.encrypted,storeName+':'+id);if(row.protectedDurable||row.protectedFinal||isDurableClinicalValue(storeName,value))throw Error('Exclusão proibida: registro clínico ou financeiro consolidado.');return deleteUnvalidatedRecord(storeName,id,row,permanent)}tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete')}
