@@ -48,7 +48,16 @@ document.addEventListener('pointerdown',event=>{if(runtime.route==='settings'&&e
 document.addEventListener('pointerup',()=>{if(settingsPointerDown)setTimeout(releaseSettingsRender,100);},true);
 document.addEventListener('pointercancel',releaseSettingsRender,true);
 window.addEventListener('blur',releaseSettingsRender);
-function render(){if(runtime.locked)return;if(settingsPointerDown&&runtime.route==='settings'){settingsRenderPending=true;return;}applyPreferences();let content='';try{content=routeContent()}catch(err){content=renderError(err)}const oldCentral=runtime.route==='settings'?document.getElementById('rm-clinical-central-v408'):null;
+function render(){if(runtime.locked)return;if(settingsPointerDown&&runtime.route==='settings'){settingsRenderPending=true;return;}applyPreferences();
+if(runtime.route==='settings'&&runtime.dataReady&&document.getElementById('rm-clinical-central-v408')){
+ // Settings controls are a persistent interaction surface. Domain events update their own panels.
+ app.querySelector('.app-shell')?.classList.toggle('privacy-mask',Boolean(runtime.privacyMask));
+ app.querySelector('.sidebar')?.classList.toggle('open',Boolean(runtime.sidebarOpen));
+ const name=app.querySelector('.brand-copy strong'),title=app.querySelector('.brand-copy span');
+ if(name)name.textContent=preferences.professionalName||'';if(title)title.textContent=preferences.professionalTitle||'';
+ startClock();document.dispatchEvent(new CustomEvent('rm:rendered',{detail:{route:runtime.route,stable:true}}));return;
+}
+let content='';try{content=routeContent()}catch(err){content=renderError(err)}const oldCentral=runtime.route==='settings'?document.getElementById('rm-clinical-central-v408'):null;
 const advancedOpen=Boolean(document.getElementById('rm-settings-advanced-v408')?.open);
 app.innerHTML=shell(content);if(oldCentral){document.getElementById('rm-clinical-central-v408')?.replaceWith(oldCentral);const advanced=document.getElementById('rm-settings-advanced-v408');if(advanced)advanced.open=advancedOpen;}if(runtime.route==='patients'&&selectedPatient()){const box=document.getElementById('patient-tab-content');if(box){try{box.innerHTML=renderPatientTab()}catch(err){box.innerHTML=renderError(err)}}if(!globalThis.__rmRecordPersistence)restoreRecordDraft()}startClock();document.dispatchEvent(new CustomEvent('rm:rendered',{detail:{route:runtime.route}}))}
 function patientOptions(selected=''){return `<option value="">Selecione explicitamente</option>${arr(data.patients).map(p=>`<option value="${p.id}" ${p.id===selected?'selected':''}>${esc(p.name)} · ${esc(p.code||'sem código')}</option>`).join('')}`}
