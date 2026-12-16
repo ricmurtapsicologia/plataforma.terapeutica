@@ -3,7 +3,7 @@ import {encryptJson,decryptJson} from './crypto.js';
 import {bulkPutEncryptedAtomic,deleteRecord,getDecryptedById,isDurableClinicalValue} from './database.js';
 import {toast,esc,modal,closeModal} from './ui.js';
 import {normalizeIdentity,participantLabels,learnAliasesFromDocuments,identifyPatientFromDocument,resolveClinicalIdentity} from './gemini-identity-v270.mjs';
-import {transcriptEvidence,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,transcriptSeconds,groupTranscriptFragments} from './clinical-source-precedence-v401.mjs';
+import {transcriptEvidence,clinicalEncounterContext,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,transcriptSeconds,groupTranscriptFragments} from './clinical-source-precedence-v401.mjs';
 import {isPlaceholderRecord,isSubstantiveRecord} from './clinical-documentation-policy-v374.mjs';
 import {GMAIL_READ_SCOPE} from './google-workspace-token-v260.js';
 import {collectReceipts} from './gemini-mail-receipt-v402.mjs';
@@ -113,6 +113,7 @@ function prepareMaterialization(entry,raw,appointments,records){
   const patient=patientById(entry.patientId);if(!patient)return null;
   const evidence=transcriptEvidence(raw,entry.name,Boolean(forcedPatient(entry.fileId)),preferences.professionalName);
   if(!evidence.valid){entry.status='review';entry.reason=evidence.reason;return null}
+  const context=clinicalEncounterContext(raw,entry.name,Boolean(forcedPatient(entry.fileId)));if(!context.ok){entry.status='review';entry.reason=context.reason;return null}
   const resolved=resolveTranscriptAppointment(entry,appointments,records);
   if(resolved.review){entry.status='review';entry.reason=resolved.review;return null}
   const appointment=applyTranscriptAttendance(resolved.appointment,entry,nowISO());
@@ -250,7 +251,8 @@ export async function reconcileGemini({quiet=true,force=false,reason='automatic'
       if(item.readFailed){upsertItem({fileId:item.file.id,name:item.file.name,meetingDate:item.meeting.date,meetingTime:item.meeting.time,status:'write_failed',reason:'Fonte indisponível; tentativa futura necessária.'});continue}
       const forced=forcedPatient(item.file.id);
       const evidence=transcriptEvidence(item.raw,item.file.name,Boolean(forced),preferences.professionalName);
-      const match=!evidence.valid?{patient:null,reason:evidence.reason}:forced?{patient:forced,evidence:'associação clínica confirmada manualmente'}:resolveClinicalIdentity({body:evidence.body,labels:evidence.labels,patients:activePatients(),professionalName:evidence.professionalLabel||preferences.professionalName,learnedAliases:catalog.verifiedAliases||{}});
+      const context=clinicalEncounterContext(item.raw,item.file.name,Boolean(forced));
+      const match=!evidence.valid?{patient:null,reason:evidence.reason}:!context.ok?{patient:null,reason:context.reason}:forced?{patient:forced,evidence:'associação clínica confirmada manualmente'}:resolveClinicalIdentity({body:evidence.body,labels:evidence.labels,patients:activePatients(),professionalName:evidence.professionalLabel||preferences.professionalName,learnedAliases:catalog.verifiedAliases||{}});
       if(!match.patient){upsertItem({fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||'',modifiedTime:item.file.modifiedTime||'',meetingDate:item.meeting.date,meetingTime:item.meeting.time,rawTime:item.meeting.rawTime||item.meeting.time,status:!evidence.valid&&/Transcrição não localizada/.test(evidence.reason)?'ready':'review',reason:match.reason||'Paciente não identificado com segurança.',version:VERSION});continue}
       const entry={fileId:item.file.id,name:item.file.name,url:item.file.webViewLink||`https://docs.google.com/document/d/${item.file.id}`,modifiedTime:item.file.modifiedTime||'',patientId:match.patient.id,meetingDate:item.meeting.date,meetingTime:item.meeting.time,rawTime:item.meeting.rawTime||item.meeting.time,status:'ready',reason:match.evidence||'',version:VERSION};
       entry.durationSeconds=transcriptSeconds(item.raw);if(patientIsIsolated(entry.patientId)){upsertItem({...entry,status:'review',reason:'Paciente com divergência clínica isolada; prontuário anterior preservado.'});continue;}identified.push({entry,raw:item.raw});
