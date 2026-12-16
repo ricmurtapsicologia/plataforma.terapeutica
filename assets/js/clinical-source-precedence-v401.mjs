@@ -19,6 +19,15 @@ export function transcriptEvidence(raw,title='',manual=false,professionalName=''
   if(!manual&&!hasProfessional&&!/(?:^|\s)t\s*[–—-]\s*\S|sessao clinica|sessao terapeutica|psicoterapia|paciente|terapeuta|atendimento psicologico/.test(context))return {valid:false,reason:'Contexto clínico não confirmado; requer revisão.'};
   return {valid:true,body,labels,summary:text.slice(0,heading.index),professionalLabel:labels.find(l=>professional&&(l===professional||l.startsWith(professional+' ')||professional.startsWith(l+' ')&&l.includes(' ')))||''};
 }
+// Positive clinical context is required independently of a clinician's identity.
+export function clinicalEncounterContext(raw,title='',confirmed=false){
+ if(confirmed)return {ok:true};
+ const text=norm(title+' '+String(raw||'').split(/^\s*(?:📖\s*)?(?:transcri[cç][aã]o|transcript)\s*:?\s*$/im)[0]);
+ const label=norm(title);
+ if(/\b(reuniao administrativa|reuniao institucional|reuniao de trabalho|reuniao de equipe|reuniao de coordenacao|aula|palestra|comissao|briefing|treinamento operacional)\b/.test(label))return {ok:false,reason:'Fonte com título não clínico; excluir ou confirmar individualmente.'};
+ const clinical=/(?:^|\s)t\s*[–—-]\s*\S|\b(sessao clinica|sessao terapeutica|sessao de terapia|sessao de psicoterapia|psicoterapia|atendimento psicologico|atendimento clinico|terapeuta|psicologo|paciente|formulacao clinica|reestruturacao cognitiva|psicoeducacao|regulacao emocional)\b/.test(text);
+ return clinical?{ok:true}:{ok:false,reason:'Contexto de atendimento psicológico não confirmado; não gerar prontuário automaticamente.'};
+}
 export function evidenceRank(a){
   if(!a)return 0;
   if(a?.gemini?.attendanceVerified===true&&sourceId(a))return 3;
@@ -47,7 +56,18 @@ export function resolveTranscriptAppointment(entry,appointments,records){
   const direct=all.filter(a=>sourceId(a)===fileId||arr(a.gemini?.fileIds).includes(fileId)||a.id==='gmappt_'+fileId||bySource.some(r=>r.appointmentId===a.id||r.clinicalSessionId===(a.clinicalSessionId||a.id)));
   if(direct.length>1||direct.some(a=>a.patientId!==patientId||a.date!==date||(sourceId(a)&&sourceId(a)!==fileId&&!arr(a.gemini?.fileIds).includes(fileId))))return {review:'Vínculo canônico da fonte divergente.'};
   if(direct.length===1)return {appointment:direct[0]};
-  if(bySource.some(r=>r.appointmentId||r.clinicalSessionId))return {review:'Registro existente sem sessão canônica localizada.'};
+  if(bySource.some(r=>r.appointmentId||r.clinicalSessionId)){
+    const record=bySource[0],id=String(record.appointmentId||record.clinicalSessionId),sid=String(record.clinicalSessionId||id);
+    // Restore the original foreign keys, never mutate the existing record or create a duplicate.
+    const sourceMatches=record.source?.type==='google-meet-gemini'&&(record.source?.fileId===fileId||arr(record.source?.fileIds).includes(fileId));
+    const target=Date.parse(date+'T'+time+':00-03:00');
+    const near=all.some(a=>a.patientId===patientId&&a.date===date&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-target)<=45*60000);
+    const occupied=all.some(a=>[id,sid].includes(a.id)||[id,sid].includes(a.clinicalSessionId));
+    const otherRecords=rs.some(r=>r.id!==record.id&&([id,sid].includes(r.appointmentId)||[id,sid].includes(r.clinicalSessionId)));
+    const timeCompatible=!record.time||(validDate(date,record.time)&&Math.abs(Date.parse(date+'T'+record.time+':00-03:00')-target)<=45*60000);
+    if(!sourceMatches||near||occupied||otherRecords||!timeCompatible)return {review:'Registro existente sem sessão canônica localizada; vínculo exige revisão.'};
+    return {appointment:{id,clinicalSessionId:sid,patientId,date,time,modality:'On-line',createdAt:record.createdAt||date+'T'+time+':00-03:00'},restored:true};
+  }
   const stamp=Date.parse(date+'T'+time+':00-03:00');
   const near=all.filter(a=>a.patientId===patientId&&a.date===date&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-stamp)<=45*60000);
   const exact=near.filter(a=>a.time===time);
