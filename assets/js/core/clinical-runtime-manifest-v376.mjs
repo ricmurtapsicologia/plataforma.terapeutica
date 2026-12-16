@@ -35,6 +35,7 @@ export const RUNTIME_PHASES=[
     id:'integrations',
     modules:[
       ['../calendar-adapter-v300.js','CalendarAdapter v3'],
+      ['../clinical-canonical-agenda-runtime-v409.js','Agenda canônica privada'],
       ['../clinical-whatsapp-bridge-v300.js','WhatsApp · confirmações administrativas T−6h'],
       ['../gemini-sharing-guard-v250.js','Gate de privacidade do Gemini'],
       ['../public-clinical-storage-guard-v251.js','Gate de storage clínico público'],
