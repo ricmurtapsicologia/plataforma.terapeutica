@@ -52,10 +52,13 @@ try{
  await wait(()=>ev('(async()=>{const {getMeta}=await import("./assets/js/database.js");return Boolean(await getMeta("lastBackupAt"));})()'),'trusted backup button');
  const replacement=await ev(`(async()=>{
   const db=await import('./assets/js/database.js'),{runtime,STORE_NAMES}=await import('./assets/js/state.js'),cryptoApi=await import('./assets/js/crypto.js');
-  const old=await db.exportRawDatabase(),password='synthetic-notebook-password',salt=cryptoApi.randomBytes(16),key=await cryptoApi.deriveKey(password,salt,310000);
+  // Match the real recovery handler: pause concurrent reconciliation and clinical writes before capturing the destination.
+  globalThis.__rmSyncApplying=true;runtime.integrityBlocked=true;
+  const password='synthetic-notebook-password',salt=cryptoApi.randomBytes(16),key=await cryptoApi.deriveKey(password,salt,310000);
   const payload={format:'rm-local-backup',version:4,exportedAt:new Date().toISOString(),meta:{vault:{salt:cryptoApi.bytesToB64(salt),iterations:310000,verifier:await cryptoApi.makeVerifier(key)},syncTombstones:[]},stores:Object.fromEntries(STORE_NAMES.map(n=>[n,[]]))};
   const p={id:'synthetic-principal-only',name:'Synthetic principal',patientId:'',updatedAt:new Date().toISOString()};
   payload.stores.patients=[{id:p.id,patientId:'',updatedAt:p.updatedAt,encrypted:await cryptoApi.encryptJson(key,p,'patients:'+p.id)}];
+  const old=await db.exportRawDatabase();
   let denied=false;try{await db.replaceLocalFromPrincipalBackup(payload,'wrong',{confirmed:true,expectedLocal:old})}catch{denied=true}
   const unchanged=db.sameLocalSnapshot(old,await db.exportRawDatabase());
   const result=await db.replaceLocalFromPrincipalBackup(payload,password,{confirmed:true,expectedLocal:old});
