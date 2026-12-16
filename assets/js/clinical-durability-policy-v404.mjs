@@ -30,6 +30,7 @@ export function durableMergeDecision(store,a,b){
  }
  if(store==='appointments'){
   const ae=evidenceRank(a),be=evidenceRank(b),ap=a.paymentReconciled===true,bp=b.paymentReconciled===true;
+  if(Boolean(a.canonicalScheduleExcluded)!==Boolean(b.canonicalScheduleExcluded)){const excluded=a.canonicalScheduleExcluded?a:b,other=excluded===a?b:a;if(evidenceRank(other)>=2||other.paymentReconciled||other.attendanceUpdatedAt)return 'conflict';return excluded===a?'local':'remote';}
   if((ae>=2||be>=2)&&(knownDifferent(a,b,'clinicalSessionId')))return 'conflict';
   if(ae!==be&&Math.max(ae,be)>=2){
    const strong=ae>be?a:b,weak=strong===a?b:a;
