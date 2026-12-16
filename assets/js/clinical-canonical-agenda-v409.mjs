@@ -27,7 +27,7 @@ export function planCanonicalAgenda({policy,patients=[],appointments=[],related=
    replace({...a,status:'Cancelada',canonicalScheduleExcluded:true,canonicalScheduleExcludedAt:at,updatedAt:at});
   }
   for(let n=day(start);n<=end;n++){
-   const date=iso(n);if(!canonicalSlot(rule,date,rule.time))continue;
+   const date=iso(n);if(!canonicalSlot(rule,date,rule.time)||Date.parse(date+'T'+rule.time+':00-03:00')<Date.parse(at))continue;
    const same=working.filter(a=>a.patientId===p.id&&a.date===date&&a.time===rule.time);
    const live=same.filter(a=>a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou');
    if(live.length>1){const protectedRows=live.filter(a=>hasClinicalEvidence(a,related));if(protectedRows.length>1){blocked.push({kind:'duplicate-protected',date});continue;}const keep=protectedRows[0]||live.slice().sort((a,b)=>String(a.createdAt||a.id).localeCompare(String(b.createdAt||b.id)))[0];for(const a of live)if(a.id!==keep.id){replace({...a,status:'Cancelada',canonicalScheduleExcluded:true,canonicalScheduleExcludedAt:at,updatedAt:at});}continue;}
