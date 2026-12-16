@@ -38,3 +38,18 @@ export function planCanonicalAgenda({policy,patients=[],appointments=[],related=
  }
  return {rows,patientWrites,blocked};
 }
+
+export const POLICY_CACHE_ID='clinical-canonical-agenda-policy-v409';
+export function localDateSP(now=new Date()){return new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);}
+export function canonicalRuleFor(policy,patient,patients){
+ if(!patient?.id||policy?.schema!=='rm-clinical-canonical-schedule-v1')return null;
+ const rules=arr(policy.rules).filter(r=>validRule(r)&&arr(r.patientNames).map(normalizeIdentity).some(n=>[patient.name,patient.preferredName].map(normalizeIdentity).includes(n)));
+ if(rules.length!==1)return null;
+ const names=rules[0].patientNames.map(normalizeIdentity);
+ return arr(patients).filter(p=>[p.name,p.preferredName].map(normalizeIdentity).some(n=>names.includes(n))).length===1?rules[0]:null;
+}
+export function assertCanonicalPlannedSlot({row,policy,patients,today=localDateSP()}){
+ if(!row||row.status==='Cancelada'||hasClinicalEvidence(row)||!policy?.effectiveDate||row.date<policy.effectiveDate||row.date<today)return;
+ const rule=canonicalRuleFor(policy,arr(patients).find(p=>p.id===row.patientId),patients);
+ if(rule&&!canonicalSlot(rule,row.date,row.time))throw Error('Horário fora da recorrência clínica canônica. Ajuste a agenda na plataforma.');
+}
