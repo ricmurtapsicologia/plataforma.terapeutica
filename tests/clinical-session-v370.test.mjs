@@ -41,8 +41,8 @@ assert.ok(!header.includes('data-v3-action-menu'),'Patient header must not expos
 assert.ok(!header.includes('disabled title="Sem sessão agendada para hoje"'),'No-schedule state must not disable session start');
 assert.ok(!index.includes('clinical-session-header-v371.js'),'Session header must be composed behind the canonical module root');
 assert.ok(manifest.includes('clinical-session-header-v371.js'),'Runtime manifest must own the flexible session header');
-assert.ok(index.includes(`main-v250.js?v=${APP_VERSION}&rev=clinical-runtime-v408`),'Index must cache-bust canonical runtime loader with canonical version');
-assert.ok(main.includes('clinical-runtime-v408'),'Canonical runtime imports must use the composition cache key');
+assert.ok(index.includes(`main-v250.js?v=${APP_VERSION}&rev=clinical-runtime-v409`),'Index must cache-bust canonical runtime loader with canonical version');
+assert.ok(main.includes('clinical-runtime-v409'),'Canonical runtime imports must use the composition cache key');
 assert.ok(manifest.includes('clinical-session-runtime-v370.js'),'Canonical manifest must boot clinical session runtime');
 assert.ok(!manifest.includes('../calendar-reverse-reconcile-v276.js'),'Reverse reconciliation must not be double-booted by the composition root');
 assert.ok(adapter.includes('calendar-reverse-reconcile-v276.js'),'Calendar adapter must own v276 reconciliation');

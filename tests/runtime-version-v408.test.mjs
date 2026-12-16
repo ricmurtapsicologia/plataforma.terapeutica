@@ -7,8 +7,8 @@ assert.ok(body,'Canonical import map missing');
 assert.ok(index.includes("'sha256-"+createHash('sha256').update(body).digest('base64')+"'"),'Import map CSP hash mismatched');
 const {imports}=JSON.parse(body);
 for(const p of ['database.js','secure-sync-v260.js','clinical-reconcile-v270.js','gemini-mail-receipt-v402.mjs']){
- const key='./assets/js/'+p,target=key+'?rev=clinical-runtime-v408';
- for(const suffix of ['', '?v=3.9.3&rev=clinical-durability-v404','?v=3.9.3&rev=clinical-runtime-v408'])assert.equal(imports[key+suffix],target);
+ const key='./assets/js/'+p,target=key+'?rev=clinical-runtime-v409';
+ for(const suffix of ['', '?v=3.9.3&rev=clinical-durability-v404','?v=3.9.3&rev=clinical-runtime-v408','?v=3.9.3&rev=clinical-runtime-v409'])assert.equal(imports[key+suffix],target);
 }
 const settings=fs.readFileSync('assets/js/modules/settings.js','utf8');
 assert.ok(settings.indexOf('rm-clinical-central-v408')<settings.indexOf('rm-settings-advanced-v408'));

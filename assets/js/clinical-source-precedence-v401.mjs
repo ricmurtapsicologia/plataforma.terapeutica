@@ -49,7 +49,7 @@ export function resolveTranscriptAppointment(entry,appointments,records){
   if(direct.length===1)return {appointment:direct[0]};
   if(bySource.some(r=>r.appointmentId||r.clinicalSessionId))return {review:'Registro existente sem sessão canônica localizada.'};
   const stamp=Date.parse(date+'T'+time+':00-03:00');
-  const near=all.filter(a=>a.patientId===patientId&&a.date===date&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-stamp)<=45*60000);
+  const near=all.filter(a=>a.patientId===patientId&&a.date===date&&a.canonicalScheduleExcluded!==true&&validDate(a.date,a.time)&&Math.abs(Date.parse(a.date+'T'+a.time+':00-03:00')-stamp)<=45*60000);
   const exact=near.filter(a=>a.time===time);
   const candidates=exact.length?exact:near;
   if(candidates.length>1)return {review:'Mais de uma sessão compatível; associação manual necessária.'};

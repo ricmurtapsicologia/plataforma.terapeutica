@@ -1,7 +1,8 @@
-import {STORE_NAMES,SCHEMA_VERSION,runtime} from './state.js';
+import {STORE_NAMES,SCHEMA_VERSION,runtime,data} from './state.js';
 import {durableMergeDecision} from './clinical-durability-policy-v404.mjs';
 import {isSubstantiveRecord,isPlaceholderRecord,isExplicitTestArtifact} from './clinical-documentation-policy-v374.mjs';
 import {evidenceRank} from './clinical-source-precedence-v401.mjs';
+import {assertCanonicalPlannedSlot,hasClinicalEvidence,POLICY_CACHE_ID} from './clinical-canonical-agenda-v409.mjs';
 import {encryptJson,decryptJson,bytesToB64,b64ToBytes,randomBytes,deriveKey,makeVerifier,verifyKey} from './crypto.js';
 
 const DB_NAME='richelmy-plataforma-db-v2';
@@ -186,7 +187,7 @@ export function isDurableClinicalValue(store,value){
  if(!value)return false;
  if(store==='settings')return isClinicalArchive(value);
  if(store==='records')return isValidatedRecord(value)||(!isPlaceholderRecord(value)&&Boolean(String(value.text||'').trim()));
- if(store==='appointments')return present(value)||evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
+ if(store==='appointments')return value.canonicalScheduleExcluded===true||present(value)||evidenceRank(value)>=2||value.paymentReconciled===true||(!isExplicitTestArtifact(value)&&(value.status==='Confirmada'||Boolean(value.sessionEndedAt&&value.clinicalSessionState==='Encerrada')));
  if(store==='payments')return value.status==='Pago';
  return false;
 }
@@ -198,6 +199,8 @@ async function protectValidatedWrite(store,value,key){
   if(store==='settings'&&isClinicalArchive(before))throw Error('Registro de arquivamento clínico imutável.');
   if(store==='records'&&!validatedRecordUnchanged(before,value))throw Error('Prontuário validado é imutável. Acrescente um adendo.');
   if(store==='records'&&isDurableClinicalValue(store,before)&&!isDurableClinicalValue(store,value))throw Error('Prontuário existente não pode retornar a vazio ou marcador.');
+  if(store==='appointments'&&value.canonicalScheduleExcluded===true&&before.canonicalScheduleExcluded!==true&&hasClinicalEvidence(before,[...(data.records||[]),...(data.payments||[])]))throw Error('Horário com evidência clínica preservado; não pode ser cancelado pela política.');
+  if(store==='appointments'&&before.canonicalScheduleExcluded===true&&(value.canonicalScheduleExcluded!==true||value.status!=='Cancelada'))throw Error('Horário não canônico cancelado; não pode ser reativado automaticamente.');
   if(store==='appointments'&&((present(before)&&(!present(value)||value.status==='Cancelada'))||(evidenceRank(before)>=2&&evidenceRank(value)<2)||(before.paymentReconciled===true&&value.paymentReconciled!==true)))throw Error('Presença ou pagamento confirmado não pode ser revertido automaticamente.');
   if(store==='appointments'&&(present(before)||evidenceRank(before)>=2)&&['patientId','date','time'].some(k=>before[k]&&String(before[k])!==String(value[k]||'')))throw Error('Sessão realizada não pode ser remarcada ou reatribuída automaticamente.');
   if(store==='payments'&&before.status==='Pago'&&value.status!=='Pago')throw Error('Pagamento confirmado não pode ser revertido automaticamente.');
@@ -248,6 +251,7 @@ export async function reconcileValidatedSnapshots(local,remote,key){
 }
 async function prepareEncryptedRow(storeName,value,key){
   validateWrite(storeName,value);
+  if(storeName==='appointments')assertCanonicalPlannedSlot({row:value,policy:(data.settings||[]).find(x=>x.id===POLICY_CACHE_ID)?.policy,patients:data.patients||[]});
   if(storeName==='patients'&&isRetiredSyntheticPatient(value))throw Error('Cadastro de teste definitivamente excluído; não pode ser recriado ou reativado.');
   const previousRecord=await protectValidatedWrite(storeName,value,key);
   const aad=`${storeName}:${value.id}`;
@@ -351,7 +355,7 @@ export async function getAllDecrypted(storeName,key){
       if(blocked)throw blocked;
     }
   }
-  if(storeName==='patients'&&decoded.some(isRetiredSyntheticPatient)){await purgeRetiredPatientsBeforeRead(key);return getAllDecrypted(storeName,key)}
+  if(storeName==='patients'&&decoded.some(isRetiredSyntheticPatient)){const result=await purgeRetiredPatientsBeforeRead(key);if(Number(result)>0)return getAllDecrypted(storeName,key);return decoded.filter(p=>!isRetiredSyntheticPatient(p));}
   return decoded;
 }
 export async function deleteRecord(storeName,id,{permanent=false}={}){assertMutationAllowed();if(!STORE_NAMES.includes(storeName)||!id)throw Error('Identificador de exclusão inválido.');const db=await openDatabase(),tx=db.transaction(['meta',storeName],'readwrite'),done=txDone(tx),current=await readTombstonesIn(tx);const row=await requestAsPromise(tx.objectStore(storeName).get(id));if(DURABLE_STORES.has(storeName)&&row){tx.abort();await done.catch(()=>{});const value=await decryptJson(runtime.key,row.encrypted,storeName+':'+id);if(row.protectedDurable||row.protectedFinal||isDurableClinicalValue(storeName,value))throw Error('Exclusão proibida: registro clínico ou financeiro consolidado.');return deleteUnvalidatedRecord(storeName,id,row,permanent)}tx.objectStore(storeName).delete(id);writeTombstonesIn(tx,withDeletedTombstone(current,storeName,id,permanent));await done;notifyChange(storeName,id,'delete')}
