@@ -234,11 +234,15 @@ export async function reconcileValidatedSnapshots(local,remote,key){
   lm.set(id,chosen);rm.set(id,chosen);
  }
  const ls={...l.stores,records:[...lm.values()]},rs={...r.stores,records:[...rm.values()]};
- for(const store of ['records','appointments','payments']){
+ for(const store of ['records','appointments','payments','formulations']){
   const left=new Map((ls[store]||[]).map(x=>[x.id,x])),right=new Map((rs[store]||[]).map(x=>[x.id,x]));
   for(const [id,a] of left){const b=right.get(id);if(!b||a.protectedFinal||b.protectedFinal||stable(a.encrypted)===stable(b.encrypted))continue;
    const av=await decryptJson(key,a.encrypted,store+':'+id),bv=await decryptJson(key,b.encrypted,store+':'+id);
-   const decision=stable(av)===stable(bv)?'local':durableMergeDecision(store,av,bv);
+   // Re-encryption or timestamp-only updates must not create a clinical conflict.
+   // Keep every other field, including provenance, identity, status and addenda.
+   const stripClock=v=>Object.fromEntries(Object.entries(v).filter(([k])=>k!=='updatedAt'));
+   const equivalent=stable(stripClock(av))===stable(stripClock(bv));
+   const decision=equivalent?(String(b.updatedAt||'')>String(a.updatedAt||'')?'remote':'local'):store==='formulations'?'conflict':durableMergeDecision(store,av,bv);
    if(decision==='conflict')domainConflicts.push(store+':'+id);
    if(decision==='local'||decision==='remote'){const chosen=decision==='local'?a:b;left.set(id,chosen);right.set(id,chosen)}
   }
