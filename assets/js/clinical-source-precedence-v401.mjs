@@ -22,7 +22,7 @@ export function transcriptEvidence(raw,title='',manual=false,professionalName=''
 // Positive clinical context is required independently of a clinician's identity.
 export function clinicalEncounterContext(raw,title='',confirmed=false){
  if(confirmed)return {ok:true};
- const text=norm(title+' '+String(raw||'').split(/^\s*(?:📖\s*)?(?:transcri[cç][aã]o|transcript)\s*:?\s*$/im)[0]);
+ const parsed=transcriptEvidence(raw,title,true);const text=norm(title+' '+(parsed.summary||''));
  const label=norm(title);
  if(/\b(reuniao administrativa|reuniao institucional|reuniao de trabalho|reuniao de equipe|reuniao de coordenacao|aula|palestra|comissao|briefing|treinamento operacional)\b/.test(label))return {ok:false,reason:'Fonte com título não clínico; excluir ou confirmar individualmente.'};
  const clinical=/(?:^|\s)t\s*[–—-]\s*\S|\b(sessao clinica|sessao terapeutica|sessao de terapia|sessao de psicoterapia|psicoterapia|atendimento psicologico|atendimento clinico|terapeuta|psicologo|paciente|formulacao clinica|reestruturacao cognitiva|psicoeducacao|regulacao emocional)\b/.test(text);
