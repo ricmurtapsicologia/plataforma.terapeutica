@@ -21,7 +21,7 @@ async function readAudit(patientId=''){
   }
  }
  assertUnlocked(key);
- if(!sameLocalSnapshot(raw,await exportRawDatabase()))throw Error('O cofre mudou durante a leitura. Repita a auditoria.');
+ const latest=await exportRawDatabase();const scope=snapshot=>({stores:Object.fromEntries(['patients','appointments','records','payments'].map(name=>[name,snapshot.stores[name]||[]])),meta:{vault:snapshot.meta?.vault,syncTombstones:(snapshot.meta?.syncTombstones||[]).filter(t=>['patients','appointments','records','payments'].includes(t.storeName))}});if(!sameLocalSnapshot(scope(raw),scope(latest)))throw Error('O histórico clínico mudou durante a leitura. Repita a auditoria.');
  assertUnlocked(key);
  return buildVaultAudit(stores,{patientId,isRetired:isRetiredSyntheticPatient});
 }
@@ -41,7 +41,7 @@ const labels={patients:'Pacientes',sessions:'Sessões',confirmedSessions:'Sessõ
 async function showAudit(patient=false){
  const key=runtime.key;assertUnlocked(key);
  const p=patient?selectedPatient():null;if(patient&&!p)throw Error('Selecione o paciente.');
- const report=await readAudit(p?.id||'');assertUnlocked(key);current={report,key,patientId:p?.id||''};
+ let report;for(let attempt=0;attempt<3;attempt++){try{report=await readAudit(p?.id||'');break}catch(error){if(attempt===2||!String(error?.message).includes('mudou durante a leitura'))throw error;}}assertUnlocked(key);current={report,key,patientId:p?.id||''};
  const counts=Object.entries(report.counts).map(([k,v])=>'<div class="sync-panel-row"><span>'+esc(labels[k]||k)+'</span><strong>'+esc(String(v))+'</strong></div>').join('');
  const chronology=(report.sessions||[]).map(a=>'<div class="gemini-queue-row"><strong>'+esc(a.date||'Data não identificada')+' · '+esc(a.time||'—')+'</strong><span>'+esc(a.record)+' · evidência '+esc(String(a.evidenceRank))+'</span></div>').join('');
  modal('Auditoria local do cofre', '<p class="muted">Escopo: '+esc(p?.preferredName||p?.name||'Base agregada')+'. '+esc(report.generatedAt)+'. Versão '+esc(APP_VERSION)+'. Resultado de leitura local, não comprova sincronização remota.</p><div class="sync-panel-list">'+counts+'</div>'+chronology+'<p class="notice mt-12">O relatório exportável não contém nomes nem conteúdo de prontuário. Datas de um paciente são informações potencialmente sensíveis. Envie apenas se necessário.</p>', '<button class="btn secondary" data-action="close-modal">Fechar</button><button class="btn secondary" data-action="vault-gateway-copy-v406">Copiar relatório mínimo</button><button class="btn" data-action="vault-gateway-mail-v406">Enviar ao meu Gmail</button>',true);
@@ -64,12 +64,12 @@ document.addEventListener('rm:data-ready',decorate);
 document.addEventListener('click',async event=>{
  const el=event.target.closest?.('[data-action]'),action=el?.dataset.action;
  if(!['vault-gateway-patient-v406','vault-gateway-all-v406','vault-gateway-copy-v406','vault-gateway-mail-v406'].includes(action))return;
- event.preventDefault();event.stopImmediatePropagation();if(!event.isTrusted||busy)return;busy=true;
+ event.preventDefault();event.stopImmediatePropagation();if(!event.isTrusted||busy)return;busy=true;const status=()=>document.getElementById('rm-vault-audit-status');if(status())status().textContent='Auditando cofre local…';
  try{
   if(action==='vault-gateway-copy-v406'){const entry=requireReport();await navigator.clipboard.writeText(JSON.stringify(entry.report,null,2));toast('Relatório mínimo copiado.','success');}
   else if(action==='vault-gateway-mail-v406')await sendAudit();
-  else await showAudit(action==='vault-gateway-patient-v406');
- }catch(error){toast(String(error?.message||'Falha de auditoria.'),'error');}finally{busy=false;}
+  else{await showAudit(action==='vault-gateway-patient-v406');if(status())status().textContent='Auditoria concluída. Consulte o relatório.';}
+ }catch(error){const message=String(error?.message||'Falha de auditoria.');if(status())status().textContent=message;toast(message,'error');}finally{busy=false;}
 },true);
 
 let archiveBusy=false;
