@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {transcriptEvidence,evidenceRank,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,calendarCanMove,transcriptSeconds,groupTranscriptFragments,selectPrivateRecoveryAppointment,selectPrivateRecoveryRecord} from '../assets/js/clinical-source-precedence-v401.mjs';
+import {transcriptEvidence,clinicalEncounterContext,evidenceRank,resolveTranscriptAppointment,applyTranscriptAttendance,strictRecordMatch,calendarCanMove,transcriptSeconds,groupTranscriptFragments,selectPrivateRecoveryAppointment,selectPrivateRecoveryRecord} from '../assets/js/clinical-source-precedence-v401.mjs';
 import {transitionAttendance} from '../assets/js/agenda-domain-v330.mjs';
 const at='2026-01-15T22:00:00Z',entry={patientId:'p-synthetic',fileId:'test-file',meetingDate:'2026-01-15',meetingTime:'19:00'};
 const a={id:'a',patientId:entry.patientId,date:entry.meetingDate,time:'19:00',status:'Cancelada',attendanceStatus:'Desmarcou'};
@@ -69,3 +69,24 @@ const sameSession={...otherSession,id:'existing',appointmentId:'a',source:{fileI
 assert.equal(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[otherSession,sameSession]).record.id,'existing');
 assert.equal(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[{...sameSession,patientId:'other'}]).review,true);
 assert.equal(selectPrivateRecoveryRecord(entry.patientId,recSpec,nearRecovery,[{...otherSession,appointmentId:''}]).review,true);
+
+const clinicalFixture='Resumo\nSessão clínica fictícia.\nTranscrição\nProfissional Exemplo: Olá.\nPaciente Exemplo: Tudo bem.';
+assert.equal(clinicalEncounterContext(clinicalFixture,'Anotações do Gemini').ok,true);
+assert.equal(clinicalEncounterContext(clinicalFixture,'Reunião administrativa').ok,false);
+assert.equal(clinicalEncounterContext('Resumo\nDiscussão de orçamento.\nTranscrição\nProfissional Exemplo: Olá.\nPaciente Exemplo: Tudo bem.','Anotações do Gemini').ok,false);
+assert.equal(clinicalEncounterContext(clinicalFixture,'Anotações do Gemini',true).ok,true);
+const originalRecord={id:'r-preserved',patientId:entry.patientId,date:entry.meetingDate,time:'19:00',appointmentId:'original-appointment',clinicalSessionId:'original-session',status:'Finalizado',text:'Conteúdo sintético preservado',source:{type:'google-meet-gemini',fileId:entry.fileId}};
+const originalJson=JSON.stringify(originalRecord);
+const restored=resolveTranscriptAppointment(entry,[],[originalRecord]);
+assert.equal(restored.restored,true);
+const restoredSession=applyTranscriptAttendance(restored.appointment,entry,at);
+assert.equal(restoredSession.id,'original-appointment');
+assert.equal(restoredSession.clinicalSessionId,'original-session');
+assert.equal(strictRecordMatch(originalRecord,restoredSession),true);
+assert.equal(evidenceRank(restoredSession),3);
+assert.equal(JSON.stringify(originalRecord),originalJson);
+assert.equal(resolveTranscriptAppointment(entry,[restoredSession],[originalRecord]).appointment.id,restoredSession.id);
+assert.ok(resolveTranscriptAppointment(entry,[{...a,id:'nearby'}],[originalRecord]).review);
+assert.ok(resolveTranscriptAppointment(entry,[],[{...originalRecord,source:{fileId:entry.fileId,type:'google-calendar'}}]).review);
+assert.ok(resolveTranscriptAppointment(entry,[],[originalRecord,{...originalRecord,id:'other',source:{fileId:'other-source'}}]).review);
+console.log('CANONICAL_CLINICAL_REPAIR_PASS');

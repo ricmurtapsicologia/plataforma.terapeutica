@@ -234,11 +234,15 @@ export async function reconcileValidatedSnapshots(local,remote,key){
   lm.set(id,chosen);rm.set(id,chosen);
  }
  const ls={...l.stores,records:[...lm.values()]},rs={...r.stores,records:[...rm.values()]};
- for(const store of ['records','appointments','payments']){
+ for(const store of ['records','appointments','payments','formulations']){
   const left=new Map((ls[store]||[]).map(x=>[x.id,x])),right=new Map((rs[store]||[]).map(x=>[x.id,x]));
   for(const [id,a] of left){const b=right.get(id);if(!b||a.protectedFinal||b.protectedFinal||stable(a.encrypted)===stable(b.encrypted))continue;
    const av=await decryptJson(key,a.encrypted,store+':'+id),bv=await decryptJson(key,b.encrypted,store+':'+id);
-   const decision=stable(av)===stable(bv)?'local':durableMergeDecision(store,av,bv);
+   // Re-encryption or timestamp-only updates must not create a clinical conflict.
+   // Keep every other field, including provenance, identity, status and addenda.
+   const stripClock=v=>Object.fromEntries(Object.entries(v).filter(([k])=>k!=='updatedAt'));
+   const equivalent=stable(stripClock(av))===stable(stripClock(bv));
+   const decision=equivalent?(String(b.updatedAt||'')>String(a.updatedAt||'')?'remote':'local'):store==='formulations'?'normal':durableMergeDecision(store,av,bv);
    if(decision==='conflict')domainConflicts.push(store+':'+id);
    if(decision==='local'||decision==='remote'){const chosen=decision==='local'?a:b;left.set(id,chosen);right.set(id,chosen)}
   }
@@ -388,6 +392,56 @@ export async function importRawDatabase(payload,{expectedLocal=null}={}){
   if(!expectedLocal){for(const name of ['records','payments','appointments']){const incomingRows=new Map((payload.stores[name]||[]).map(r=>[r.id,r]));for(const row of localRaw.stores[name]||[]){const next=incomingRows.get(row.id);if(!next||stable(next.encrypted)!==stable(row.encrypted))throw Error('Restauração direta contém divergência clínica ou financeira. Use conciliação segura para preservar os dados existentes.')}}}
   if(runtime.key&&current?.salt&&current.salt===payload.meta.vault.salt&&stable(current.verifier)===stable(payload.meta.vault.verifier)){const prior=await getMeta('syncTombstones');const combined={...payload,meta:{...payload.meta,syncTombstones:[...(payload.meta.syncTombstones||[]),...(Array.isArray(prior)?prior.filter(t=>t.permanent===true):[])]}};payload=(await sanitizeRetiredPatientSnapshot(await annotateValidatedRecords(combined,runtime.key),runtime.key)).snapshot;}
   const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&stable(currentVault.verifier)===stable(payload.meta.vault?.verifier);const currentRows=await Promise.all(names.filter(n=>n!=='meta').map(n=>requestAsPromise(tx.objectStore(n).getAll())));const checkedStores=Object.fromEntries(names.filter(n=>n!=='meta').map((n,i)=>[n,currentRows[i]]));if(!sameLocalSnapshot(localRaw,{stores:checkedStores,meta:{vault:currentVault,syncTombstones:currentTombs}})){tx.abort();await done.catch(()=>{});throw Error('Dados locais foram alterados durante a restauração; operação cancelada para preservar dados.')}const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const validatedIds=new Set([...DURABLE_STORES].flatMap(name=>(payload.stores[name]||[]).filter(row=>row.protectedFinal||row.protectedDurable).map(row=>tombKey(name,row.id))));const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()].filter(t=>!validatedIds.has(tombKey(t.storeName,t.id))));metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id))||row.protectedFinal||row.protectedDurable)store.put(row)}await done;
+}
+// Owner-authorized device replacement. Keep the original encrypted snapshot in
+// a separate local database, never included in the remote synchronization.
+async function archiveBeforePrincipalReplacement(snapshot){
+ const name='rm-local-recovery-archive-v1',id='before-principal-'+crypto.randomUUID();
+ const archive=await new Promise((resolve,reject)=>{const req=indexedDB.open(name,1);req.onupgradeneeded=()=>req.result.createObjectStore('snapshots',{keyPath:'id'});req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('Arquivo local de segurança bloqueado.'));});
+ try{
+  const tx=archive.transaction('snapshots','readwrite'),done=txDone(tx);tx.objectStore('snapshots').add({id,snapshot});await done;
+  const checkTx=archive.transaction('snapshots','readonly'),checked=txDone(checkTx),copy=await requestAsPromise(checkTx.objectStore('snapshots').get(id));await checked;
+  if(!copy||stable(copy.snapshot)!==stable(snapshot))throw Error('Preservação local não confirmada. Nenhum dado ativo foi substituído.');
+  return id;
+ }finally{archive.close()}
+}
+export async function replaceLocalFromPrincipalBackup(payload,password,{confirmed=false,expectedLocal=null}={}){
+ if(!confirmed||!runtime.key||runtime.locked||!runtime.dataReady||!expectedLocal)throw Error('Confirmação e cofre desbloqueado obrigatórios.');
+ const currentKey=runtime.key,meta=payload?.meta?.vault;
+ if(!['rm-local-backup','rmvault-indexed'].includes(payload?.format)||!meta?.salt||!meta?.verifier||!payload?.stores||!String(password||''))throw Error('Arquivo ou senha do notebook inválidos.');
+ const iterations=Number(meta.iterations||310000);
+ if(!Number.isInteger(iterations)||iterations<100000||iterations>2000000)throw Error('Parâmetros de criptografia incompatíveis.');
+ const sourceKey=await deriveKey(password,b64ToBytes(meta.salt),iterations);
+ if(!await verifyKey(sourceKey,meta.verifier).catch(()=>false))throw Error('Senha do notebook incorreta. Nenhum dado foi substituído.');
+ if(Object.keys(payload.stores).some(n=>!STORE_NAMES.includes(n))||STORE_NAMES.some(n=>!Array.isArray(payload.stores[n]))||!payload.stores.patients.length)throw Error('Arquivo incompleto ou incompatível.');
+ const counts={};
+ for(const name of STORE_NAMES){
+  const ids=new Set();for(const row of payload.stores[name]){
+   if(typeof row?.id!=='string'||!row.id||ids.has(row.id)||!row.encrypted)throw Error('Registro inválido ou duplicado no arquivo de origem.');
+   ids.add(row.id);const value=await decryptJson(sourceKey,row.encrypted,name+':'+row.id);
+   if(value?.id!==row.id||String(value.patientId||'')!==String(row.patientId||''))throw Error('Identidade cifrada inconsistente no arquivo de origem.');
+  }counts[name]=ids.size;
+ }
+ const prior=await exportRawDatabase();
+ if(!sameLocalSnapshot(expectedLocal,prior)||runtime.key!==currentKey||runtime.locked)throw Error('A base local mudou durante a validação. Repita a operação.');
+ const archiveId=await archiveBeforePrincipalReplacement(prior);
+ if(runtime.key!==currentKey||runtime.locked)throw Error('Sessão local mudou; substituição cancelada.');
+ const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);
+ try{
+  const [metaRows,...rows]=await Promise.all(names.map(n=>requestAsPromise(tx.objectStore(n).getAll())));
+  const actual={meta:Object.fromEntries(metaRows.map(x=>[x.key,x.value])),stores:Object.fromEntries(STORE_NAMES.map((n,i)=>[n,rows[i]]))};
+  if(!sameLocalSnapshot(prior,actual)||runtime.key!==currentKey||runtime.locked)throw Error('Dados locais mudaram antes da substituição; operação cancelada.');
+  const ms=tx.objectStore('meta');ms.clear();for(const [key,value] of Object.entries(payload.meta))ms.put({key,value});
+  for(const name of STORE_NAMES){const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name])store.add(row);}
+ }catch(error){try{tx.abort()}catch{}await done.catch(()=>{});throw error}
+ await done;
+ const after=await exportRawDatabase();
+ if(!sameLocalSnapshot(payload,after))throw Error('A releitura não confirmou equivalência. A sincronização permanece bloqueada e a cópia anterior foi preservada.');
+ return {counts,archiveId};
+}
+export async function latestPrincipalReplacementArchive(){
+ const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('rm-local-recovery-archive-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('snapshots',{keyPath:'id'});req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+ try{const tx=db.transaction('snapshots','readonly'),done=txDone(tx),rows=await requestAsPromise(tx.objectStore('snapshots').getAll());await done;return rows.sort((a,b)=>String(b.snapshot.exportedAt).localeCompare(String(a.snapshot.exportedAt)))[0]?.snapshot||null;}finally{db.close()}
 }
 export async function rawStoreCounts(){const db=await openDatabase(),out={};for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name)){out[name]=0;continue}const tx=db.transaction(name,'readonly'),done=txDone(tx);out[name]=await requestAsPromise(tx.objectStore(name).count());await done}return out}
 export async function dumpDecrypted(key){const out={};for(const name of STORE_NAMES)out[name]=await getAllDecrypted(name,key);return out}

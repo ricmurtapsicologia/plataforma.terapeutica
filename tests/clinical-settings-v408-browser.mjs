@@ -25,10 +25,10 @@ try{
  await wait(()=>ev('Boolean(document.querySelector("#rm-clinical-central-v408 [data-action=gemini-reconcile-v270]"))'),'central recovery');
  assert.equal(await ev('document.querySelectorAll("#rm-clinical-central-v408 [data-action=gemini-reconcile-v270]").length'),1);
  assert.equal(await ev('document.querySelector("#rm-settings-advanced-v408").open'),false);
- for(const file of ['database.js','secure-sync-v260.js','sync-merge-v260.mjs','clinical-reconcile-v270.js','gemini-mail-receipt-v402.mjs']){
+ for(const file of ['database.js','secure-sync-v260.js','drive-appdata-storage-v260.js','sync-merge-v260.mjs','clinical-reconcile-v270.js','gemini-mail-receipt-v402.mjs']){
   const urls=await ev('Array.from(new Set(performance.getEntriesByType("resource").map(x=>x.name).filter(x=>new URL(x).pathname.endsWith("/'+file+'"))))');
   assert.equal(urls.length,1,'duplicate or missing runtime '+file+' '+JSON.stringify(urls));
-  assert.ok(urls[0].includes('rev='+(['secure-sync-v260.js','sync-merge-v260.mjs'].includes(file)?'private-sync-v409':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
+  assert.ok(urls[0].includes('rev='+(['secure-sync-v260.js','drive-appdata-storage-v260.js'].includes(file)?'vault-inventory-v411':file==='sync-merge-v260.mjs'?'private-sync-v409':['database.js','clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(file)?'clinical-integrity-v410':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
  }
  await click('#rm-clinical-central-v408 [data-action=vault-gateway-all-v406]');
  try{await wait(()=>ev('document.querySelector("#modal-title")?.textContent.includes("Auditoria local do cofre")'),'trusted audit click');}catch(error){console.error('AUDIT DIAGNOSTIC',await ev('({status:document.querySelector("#rm-vault-audit-status")?.textContent,modal:document.querySelector("#modal-title")?.textContent,boot:window.__rmBootErrors})'));throw error;}
@@ -50,5 +50,22 @@ try{
  await click('#modal-root [data-action=close-modal]');
  await click('#rm-clinical-central-v408 [data-action=export-backup]');
  await wait(()=>ev('(async()=>{const {getMeta}=await import("./assets/js/database.js");return Boolean(await getMeta("lastBackupAt"));})()'),'trusted backup button');
+ const replacement=await ev(`(async()=>{
+  const db=await import('./assets/js/database.js'),{runtime,STORE_NAMES}=await import('./assets/js/state.js'),cryptoApi=await import('./assets/js/crypto.js');
+  // Match the real recovery handler: pause concurrent reconciliation and clinical writes before capturing the destination.
+  globalThis.__rmSyncApplying=true;runtime.integrityBlocked=true;
+  const password='synthetic-notebook-password',salt=cryptoApi.randomBytes(16),key=await cryptoApi.deriveKey(password,salt,310000);
+  const payload={format:'rm-local-backup',version:4,exportedAt:new Date().toISOString(),meta:{vault:{salt:cryptoApi.bytesToB64(salt),iterations:310000,verifier:await cryptoApi.makeVerifier(key)},syncTombstones:[]},stores:Object.fromEntries(STORE_NAMES.map(n=>[n,[]]))};
+  const p={id:'synthetic-principal-only',name:'Synthetic principal',patientId:'',updatedAt:new Date().toISOString()};
+  payload.stores.patients=[{id:p.id,patientId:'',updatedAt:p.updatedAt,encrypted:await cryptoApi.encryptJson(key,p,'patients:'+p.id)}];
+  const old=await db.exportRawDatabase();
+  let denied=false;try{await db.replaceLocalFromPrincipalBackup(payload,'wrong',{confirmed:true,expectedLocal:old})}catch{denied=true}
+  const unchanged=db.sameLocalSnapshot(old,await db.exportRawDatabase());
+  const result=await db.replaceLocalFromPrincipalBackup(payload,password,{confirmed:true,expectedLocal:old});
+  const archive=await db.latestPrincipalReplacementArchive(),active=await db.exportRawDatabase();
+  return {denied,unchanged,archived:db.sameLocalSnapshot(old,archive),equivalent:db.sameLocalSnapshot(payload,active),patients:result.counts.patients};
+ })()`);
+ assert.deepEqual(replacement,{denied:true,unchanged:true,archived:true,equivalent:true,patients:1});
+ console.log('PRINCIPAL_REPLICA_RESTORE_PASS');
  console.log('CLINICAL_SETTINGS_V408_BROWSER_PASS: canonical modules, audit, missing permission, Gmail fixture recovery, idempotence, backup');
 }finally{socket?.close();chrome.kill();await sleep(500);await fs.rm(profile,{recursive:true,force:true}).catch(()=>{});}
