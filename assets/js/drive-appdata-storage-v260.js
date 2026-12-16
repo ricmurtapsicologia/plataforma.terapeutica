@@ -22,12 +22,45 @@ async function gfetch(url,options={}){
 }
 function qValue(value){return String(value).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}
 
+// Enumerate all marked or canonically named vaults in the authorized app-data space.
+async function listVaultsWithToken(token){
+ const files=[],seen=new Set();let pageToken='';
+ do{
+  const params=new URLSearchParams({spaces:'appDataFolder',q:"trashed=false and (name='"+qValue(PRIVATE_VAULT_NAME)+"' or appProperties has { key='rmType' and value='clinical-vault' })",fields:`nextPageToken,files(${FILE_FIELDS})`,pageSize:'100'});
+  if(pageToken)params.set('pageToken',pageToken);
+  const response=await fetch(`${DRIVE_API}/files?${params}`,{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+  if(!response.ok)throw storageError('Google Drive respondeu '+response.status+' ao inventariar cofres.',response.status===401||response.status===403?'REAUTHORIZE':'STORAGE');
+  const body=await response.json();
+  if(!Array.isArray(body?.files))throw storageError('Inventário incompleto do Drive.','STORAGE');
+  for(const f of body.files){if(!f?.id)throw storageError('Identificador de cofre ausente.','STORAGE');if(!seen.has(f.id)){seen.add(f.id);files.push(f)}}
+  const next=String(body.nextPageToken||'');
+  if(next&&next===pageToken)throw storageError('Paginação do inventário não avançou.','STORAGE');
+  pageToken=next;
+ }while(pageToken);
+ return files;
+}
 export async function listPrivateVaults(){
-  const params=new URLSearchParams({spaces:'appDataFolder',q:`name='${qValue(PRIVATE_VAULT_NAME)}' and trashed=false`,fields:`files(${FILE_FIELDS})`,pageSize:'10'});
-  const response=await gfetch(`${DRIVE_API}/files?${params}`);
-  if(!response.ok)throw storageError(`Google Drive respondeu ${response.status} ao localizar o cofre privado.`);
-  const body=await response.json(),files=Array.isArray(body?.files)?body.files:[];
-  return files;
+ const auth=await authorization(),files=await listVaultsWithToken(auth.token),current=await authorization();
+ if(current.token!==auth.token)throw storageError('A conta autorizada mudou durante o inventário.','RETRY');
+ return files;
+}
+// Read-only diagnostic. Never returns file IDs, keys or encrypted payloads to the UI.
+export async function inspectPrivateVaultInventory(){
+ const auth=await authorization(),headers={Authorization:'Bearer '+auth.token};
+ const response=await fetch(DRIVE_API+'/about?fields=user(emailAddress)',{headers,cache:'no-store'});
+ if(!response.ok)throw storageError('Não foi possível confirmar a conta Google ('+response.status+').');
+ const account=String((await response.json())?.user?.emailAddress||'');
+ if(!account)throw storageError('A identidade da conta Google não foi informada.');
+ const files=await listVaultsWithToken(auth.token),vaults=[];
+ for(const file of files){
+  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(file.id)))).slice(0,10).map(x=>x.toString(16).padStart(2,'0')).join('');
+  const res=await fetch(DRIVE_API+'/files/'+encodeURIComponent(file.id)+'?alt=media',{headers,cache:'no-store'});
+  let revision=null,readable=false;
+  if(res.ok){try{const envelope=await res.json();const rev=Number(envelope?.revision);if(envelope?.format==='rm-clinic-sync-v2'&&Number.isSafeInteger(rev)&&rev>0){revision=rev;readable=true}}catch{}}
+  vaults.push({fingerprint,revision,readable,modifiedTime:String(file.modifiedTime||'')});
+ }
+ const current=await authorization();if(current.token!==auth.token)throw storageError('A conta autorizada mudou durante o diagnóstico.','RETRY');
+ return {account,count:vaults.length,vaults};
 }
 
 async function metadata(fileId){
