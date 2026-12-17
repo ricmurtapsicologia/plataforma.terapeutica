@@ -1,5 +1,5 @@
 import {data,runtime,preferences,nowISO} from './state.js';
-import {bulkPutEncryptedAtomic} from './database.js';
+import {bulkPutEncryptedAtomic,isRetiredSyntheticPatient} from './database.js';
 import {encryptJson,decryptJson} from './crypto.js';
 import {loadWorkspaceAuthorization,DRIVE_READONLY_SCOPE} from './google-workspace-token-v260.js';
 import {
@@ -55,19 +55,37 @@ async function googleText(auth,url,accept='text/plain'){
 }
 async function formRows(auth){const url=`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(RESPONSE_SHEET_ID)}/export?mimeType=${encodeURIComponent('text/csv')}`;return submissionRows(rowsToObjects(parseCsv(await googleText(auth,url,'text/csv'))))}
 async function ensureFormPatients(auth){
-  const rows=await formRows(auth),writes=new Map(),created=[];
+  const key=runtime.key,rows=await formRows(auth),writes=new Map(),created=[];
+  // Stage all edits outside of the live patient list. A rejected batch must never leak into the matching pipeline.
+  const staged=candidatePatients().map(p=>({...p}));
   for(const row of rows){
-    const matches=exactPatients(row?.[FIELD.name]);
+    const name=String(row?.[FIELD.name]||'').trim(),preferredName=String(row?.[FIELD.preferred]||'').trim();
+    if(!name||isRetiredSyntheticPatient({name,preferredName}))continue;
+    const matches=staged.filter(p=>normalizeIdentity(p.name)===normalizeIdentity(name));
     if(matches.length>1)continue;
-    let p=matches[0]||null;
-    if(!p){const fp=await rowFingerprint(row);p={id:`pt_form_${fp.slice(0,24)}`,name:String(row?.[FIELD.name]||'').trim(),preferredName:String(row?.[FIELD.preferred]||'').trim(),status:'Aguardando retorno',modality:'On-line',occupation:String(row?.[FIELD.occupation]||'').trim(),createdAt:nowISO(),updatedAt:nowISO(),source:{type:'google-form-intake',rowFingerprint:fp}};data.patients.push(p);writes.set(p.id,p);created.push(p.id);continue}
-    const next={...p};let changed=false;
-    if(!next.preferredName&&row?.[FIELD.preferred]){next.preferredName=String(row[FIELD.preferred]).trim();changed=true}
-    if(!next.occupation&&row?.[FIELD.occupation]){next.occupation=String(row[FIELD.occupation]).trim();changed=true}
-    if(['Encerrado','Arquivado'].includes(next.status||'')){next.status='Aguardando retorno';next.reopenedAt=nowISO();next.reopenedReason='Nova anamnese recebida pelo formulário clínico.';changed=true}
-    if(changed){next.updatedAt=nowISO();Object.assign(p,next);writes.set(next.id,next)}
+    const p=matches[0];
+    if(!p){
+      const fp=await rowFingerprint(row);
+      const fresh={id:`pt_form_${fp.slice(0,24)}`,name,preferredName,status:'Aguardando retorno',modality:'On-line',occupation:String(row?.[FIELD.occupation]||'').trim(),createdAt:nowISO(),updatedAt:nowISO(),source:{type:'google-form-intake',rowFingerprint:fp}};
+      if(data.patients.some(x=>x.id===fresh.id)||writes.has(fresh.id))continue;
+      staged.push(fresh);writes.set(fresh.id,fresh);created.push(fresh.id);continue;
+    }
+    if(['Inativo','Encerrado','Arquivado'].includes(p.status))continue;
+    let changed=false;
+    if(!p.preferredName&&preferredName){p.preferredName=preferredName;changed=true}
+    if(!p.occupation&&row?.[FIELD.occupation]){p.occupation=String(row[FIELD.occupation]).trim();changed=true}
+    if(changed){p.updatedAt=nowISO();writes.set(p.id,p)}
   }
-  if(writes.size){await bulkPutEncryptedAtomic([{storeName:'patients',values:[...writes.values()]}],runtime.key,{verify:true});document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'patients',kind:'clinical-autofix-form-patients',count:writes.size,at:nowISO(),verified:true}}))}
+  if(writes.size){
+    if(!key||key!==runtime.key||runtime.locked||runtime.integrityBlocked||globalThis.__rmSyncApplying)throw Error('Aguarde a abertura e a sincronização dos dados.');
+    await bulkPutEncryptedAtomic([{storeName:'patients',values:[...writes.values()]}],key,{verify:true});
+    if(runtime.key!==key||runtime.locked)throw Error('Sessão encerrada durante a conferência.');
+    for(const p of writes.values()){
+      const existing=patientById(p.id);
+      if(existing)Object.assign(existing,p);else data.patients.push(p);
+    }
+    document.dispatchEvent(new CustomEvent('rm:local-data-changed',{detail:{storeName:'patients',kind:'clinical-autofix-form-patients',count:writes.size,at:nowISO(),verified:true}}));
+  }
   return{rows:rows.length,writes:writes.size,created:created.length}
 }
 

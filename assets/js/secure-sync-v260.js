@@ -1,9 +1,9 @@
 import {STORE_NAMES,runtime,setStore} from './state.js';
 import {exportRawDatabase,importRawDatabase,getAllDecrypted,purgeRetiredPatientsBeforeRead,sanitizeRetiredPatientSnapshot,reconcileValidatedSnapshots,sameLocalSnapshot,replaceLocalFromPrincipalBackup,latestPrincipalReplacementArchive} from './database.js';
-import {b64ToBytes,bytesToB64,randomBytes,encryptJson,decryptJson} from './crypto.js';
+import {deriveKey,verifyKey,b64ToBytes,bytesToB64,randomBytes,encryptJson,decryptJson} from './crypto.js';
 import {modal,closeModal,toast,esc} from './ui.js';
 import {readPrivateVault,writePrivateVault,privateStorageHealth,inspectPrivateVaultInventory} from './drive-appdata-storage-v260.js';
-import {APPDATA_SCOPE,loadWorkspaceAuthorization,preserveWorkspaceTokenForVaultAdoption,recoverWorkspaceTokenAfterVaultAdoption} from './google-workspace-token-v260.js';
+import {TOKEN_STORAGE,TOKEN_HANDOFF,APPDATA_SCOPE,loadWorkspaceAuthorization,preserveWorkspaceTokenForVaultAdoption,recoverWorkspaceTokenAfterVaultAdoption} from './google-workspace-token-v260.js';
 import {buildBaseline,conflictKeys,mergeSnapshots,clocksEqual,changedStoresBetween,meaningfulCount,vaultFingerprint,forceState,isolateDurableConflicts} from './sync-merge-v260.mjs';
 
 const FORMAT='rm-clinic-sync-v2';
@@ -111,6 +111,58 @@ async function applyPrincipalBackup(){
 async function exportPriorReplica(){
  try{const snapshot=await latestPrincipalReplacementArchive();if(!snapshot)throw Error('Nenhuma base anterior arquivada neste aparelho.');const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='base-local-anterior.rmvault';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}catch(error){toast(error?.message||'Não foi possível exportar a base anterior.','error')}
 }
+// Different locally generated vaults must never merge by name, or publish over the primary device.
+function compareReplica(remote,incoming,local,code){
+ const counts=x=>['patients','appointments','records','payments'].map(n=>x.stores[n]?.length||0);
+ const here=counts(local),there=counts(incoming);
+ const table=['Pacientes','Sessões','Prontuários','Pagamentos'].map((label,i)=>`<tr><th scope="row">${label}</th><td>${here[i]}</td><td>${there[i]}</td></tr>`).join('');
+ const allowed=!sync.key&&!principalHold()&&there[0]>here[0]&&there[1]>=here[1]&&there[2]>=here[2]&&there[3]>=here[3]&&
+   !local.stores.records.some(r=>r.protectedFinal)&&!local.stores.payments.length;
+ modal('Comparar bases antes de vincular',`<p class="notice">As bases usam chaves diferentes. Nada foi enviado ao Drive ou substituído. Confira a revisão ${esc(String(remote.envelope.revision))} no notebook.</p>
+ <table style="width:100%;text-align:left"><thead><tr><th>Área</th><th>Aqui</th><th>Drive</th></tr></thead><tbody>${table}</tbody></table>
+ ${allowed?`<p>Somente em um dispositivo de destino. A cópia atual será arquivada localmente, cifrada e separada. A base do Drive será aberta neste navegador sem mesclar dados. A sincronização normal será retomada ao entrar novamente.</p>
+ <label><input type="checkbox" id="rm-replica-agree"> Conferi a revisão e os totais. Este navegador deve receber a base do notebook.</label>
+ <div class="field mt-12"><label for="rm-replica-unlock">Senha do cofre do notebook</label><input id="rm-replica-unlock" class="input" type="password" autocomplete="off"></div>`:'<p>Substituição rápida bloqueada para proteger os dados locais. Confira a base de origem e use a recuperação do notebook.</p>'}
+ <p id="rm-replica-result" role="status"></p>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button>${allowed?'<button class="btn" id="rm-replica-receive">Receber neste navegador</button>':''}`,true);
+ if(!allowed)return;
+ const button=document.getElementById('rm-replica-receive'),key=runtime.key;
+ button.addEventListener('click',async event=>{
+   if(!event.isTrusted||button.disabled||sync.busy)return;
+   const field=document.getElementById('rm-replica-unlock'),result=document.getElementById('rm-replica-result');
+   if(!field.value||!document.getElementById('rm-replica-agree').checked){result.textContent='Confira os totais, marque a confirmação e informe a senha.';return}
+   const pass=field.value;field.value='';
+   const ready=()=>button.isConnected&&key&&key===runtime.key&&!runtime.locked&&runtime.dataReady&&!runtime.integrityBlocked&&!sync.key&&!principalHold();
+   if(!ready())return;
+   cleanupPeers();if(sync.peers.size){result.textContent='Feche as outras abas da plataforma neste navegador.';return}
+   button.disabled=true;sync.busy=true;let replacing=false;
+   try{
+     result.textContent='Conferindo o cofre e a revisão…';
+     const meta=incoming.meta.vault,iterations=Number(meta.iterations||310000);
+     if(!Number.isInteger(iterations)||iterations<100000||iterations>2000000)throw Error('Cofre incompatível.');
+     const nextKey=await deriveKey(pass,b64ToBytes(meta.salt),iterations);
+     if(!await verifyKey(nextKey,meta.verifier).catch(()=>false))throw Error('Senha do notebook incorreta. Nenhuma alteração aplicada.');
+     const auth=await loadWorkspaceAuthorization([APPDATA_SCOPE]),current=await readPrivateVault();
+     if(!auth.ok||!current||current.id!==remote.id||current.version!==remote.version||current.envelope.payload!==remote.envelope.payload||current.envelope.revision!==remote.envelope.revision)throw Error('A revisão mudou. Volte e confira a cópia novamente.');
+     const token=await encryptJson(nextKey,{token:auth.token,scope:auth.scope,expiresAt:auth.expiresAt},'google-calendar-token');
+     const secret=await encryptJson(nextKey,{code:bytesToCode(codeToBytes(code))},'github-sync-secret');
+     if(!ready()||!document.getElementById('rm-replica-agree').checked)return;
+     localStorage.setItem(PRINCIPAL_HOLD,'1');clearTimeout(sync.pushTimer);replacing=true;
+     globalThis.__rmSyncApplying=true;runtime.integrityBlocked=true;
+     await replaceLocalFromPrincipalBackup(incoming,pass,{confirmed:true,expectedLocal:local});
+     sessionStorage.removeItem(SECRET_HANDOFF);sessionStorage.removeItem(TOKEN_HANDOFF);
+     for(const name of ['rm.google.calendar.pending.v240','rm.google.calendar.mirror.v240','rm.google.calendar.signature.v414'])localStorage.removeItem(name);
+     localStorage.setItem(TOKEN_STORAGE,JSON.stringify(token));localStorage.setItem(SECRET_STORAGE,JSON.stringify(secret));
+     saveBaseline(incoming);localStorage.setItem(REVISION_STORAGE,String(current.envelope.revision));localStorage.setItem(DIRTY_STORAGE,'0');
+     localStorage.removeItem(PRINCIPAL_HOLD);
+   }catch(err){
+     if(replacing)alert('Confira a cópia local antes de sincronizar. A operação foi interrompida e o Drive está preservado.');
+     else if(result.isConnected)result.textContent=err?.message||'Não foi possível conferir a cópia.';
+   }finally{
+     if(replacing){runtime.locked=true;runtime.key=null;runtime.dataReady=false;location.reload()}
+     else {button.disabled=false;sync.busy=false}
+   }
+ });
+}
 function secretModal(){modal('Código de sincronização',`<div class="notice"><strong>Este código não é sua senha.</strong> Informe a chave aleatória do cofre privado apenas neste dispositivo.</div><div class="field mt-16"><label for="rm-sync-secret-input">Código de sincronização</label><input id="rm-sync-secret-input" class="input" type="password" autocomplete="off" spellcheck="false"></div>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="sync-secret-save">Salvar neste dispositivo</button>`,true)}
 function showRecoveryCode(){modal('Código de sincronização',`<div class="notice"><strong>Guarde este código fora da plataforma.</strong> Ele é necessário para autorizar outro dispositivo a abrir o mesmo cofre privado.</div><div class="sync-code mt-16">${esc(sync.secretCode)}</div>`,`<button class="btn" data-action="close-modal">Fechar</button>`,true)}
 async function initializeRemote(){if(principalHold()){toast('Inicialização bloqueada: confirme o cofre remoto do notebook.','error');return}if(sync.busy)return;sync.busy=true;setStatus('syncing','Preparando a primeira cópia no Drive privado…');try{await refreshWorkspaceAuthorization();if(!sync.workspaceReady)throw new Error('Reconecte o Google Workspace antes de inicializar o cofre privado.');const existing=await readPrivateVault();if(existing){sync.remoteExists=true;throw new Error('O cofre privado já existe. Use Sincronizar agora.')}await purgeRetiredPatientsBeforeRead(runtime.key);const local=await exportRawDatabase(),count=meaningfulCount(local);if(count===0)throw new Error('Este dispositivo está sem dados clínicos. Inicialize a partir do dispositivo que contém a base atual.');if(!sync.key)await storeSecret(bytesToCode(randomBytes(32)));const revision=1,envelope=await makeEnvelope(local,revision);await writePrivateVault(envelope);sync.remoteExists=true;sync.remoteRevision=revision;saveBaseline(local);localStorage.setItem(DIRTY_STORAGE,'0');localStorage.setItem(REVISION_STORAGE,'1');setStatus('synced',`Cofre privado inicializado · ${count} registro(s).`);showRecoveryCode()}catch(err){setStatus('error',err?.message||'Não foi possível inicializar o cofre privado.');toast(err?.message||'Não foi possível inicializar o cofre privado.','error')}finally{sync.busy=false}}
@@ -128,7 +180,13 @@ document.addEventListener('rm:google-workspace-authorized',()=>setTimeout(()=>vo
 document.addEventListener('rm:local-data-changed',()=>{if(globalThis.__rmSyncApplying)return;localStorage.setItem(DIRTY_STORAGE,'1');sync.channel?.postMessage({type:'dirty',tabId:sync.tabId});if(sync.remoteExists){if(!['error','conflict'].includes(sync.status))setStatus('pending',!sync.workspaceReady?'Reconecte o Google Workspace para sincronizar.':!sync.key?'Cofre localizado. Informe o código de sincronização deste dispositivo.':'Alteração local aguardando sincronização privada.');if(sync.leader)schedulePush()}});
 window.addEventListener('online',()=>{if(runtime.dataReady&&sync.workspaceReady&&sync.key&&sync.remoteExists)setTimeout(()=>void performSync(),400)});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&runtime.dataReady&&sync.workspaceReady&&sync.key&&sync.remoteExists)setTimeout(()=>void performSync(),450)});
-document.addEventListener('click',e=>{const el=e.target.closest?.('[data-action]');if(!el)return;const action=el.dataset.action;if(action==='sync-initialize'){e.preventDefault();e.stopImmediatePropagation();void initializeRemote();return}if(action==='sync-now'){e.preventDefault();e.stopImmediatePropagation();if(!runtime.dataReady||sync.busy){toast(sync.busy?'Sincronização em andamento.':'Cofre em preparação.','info');return}if(!sync.workspaceReady){toast('Reconecte o Google Workspace.','error');return}if(!sync.key){secretModal();return}void performSync({manual:true});return}if(action==='sync-principal-restore'||action==='sync-principal-apply'||action==='sync-principal-archive'){e.preventDefault();e.stopImmediatePropagation();if(!e.isTrusted)return;if(action==='sync-principal-restore')principalRestoreModal();else if(action==='sync-principal-apply')void applyPrincipalBackup();else void exportPriorReplica();return}if(action==='sync-identity-check'){e.preventDefault();e.stopImmediatePropagation();void showConnectionIdentity();return}if(action==='sync-secret-config'){e.preventDefault();e.stopImmediatePropagation();secretModal();return}if(action==='sync-secret-show'){e.preventDefault();e.stopImmediatePropagation();if(sync.secretCode)showRecoveryCode();else secretModal();return}if(action==='sync-secret-save'){e.preventDefault();e.stopImmediatePropagation();const code=String(document.getElementById('rm-sync-secret-input')?.value||'').trim();void(async()=>{try{const key=runtime.key;if(!key||runtime.locked)throw Error('Cofre bloqueado.');await refreshWorkspaceAuthorization();if(!sync.workspaceReady)throw Error('Reconecte o Google Workspace.');const remote=await readPrivateVault();if(!remote)throw Error('Cofre remoto não localizado. Nenhuma chave foi substituída.');const incoming=await decryptEnvelope(validateEnvelope(remote.envelope),await importSyncKey(code));if(principalHold()){const local=await exportRawDatabase();if(!sameLocalSnapshot(local,incoming))throw Error('O cofre remoto não coincide com a base recebida do notebook. Sincronização permanece bloqueada; confira o notebook.');}if(runtime.locked||runtime.key!==key)throw Error('Cofre bloqueado durante a validação.');await storeSecret(code);if(principalHold()){saveBaseline(incoming);localStorage.setItem(DIRTY_STORAGE,'0');localStorage.removeItem(PRINCIPAL_HOLD);}closeModal();setStatus('ready','Código validado com o cofre privado. Conferindo dados…');if(runtime.dataReady)await performSync({manual:true})}catch(err){setStatus('error',err?.message||'Não foi possível validar o código.');toast(err?.message||'Não foi possível validar o código.','error')}})();return}if(action==='sync-conflicts'){e.preventDefault();e.stopImmediatePropagation();void showConflictReview();return}if(action==='sync-one-local'||action==='sync-one-remote'){e.preventDefault();e.stopImmediatePropagation();const key=decodeURIComponent(el.dataset.key||'');void resolveOneConflict(key,action==='sync-one-local'?'local':'remote');return}},true);
+document.addEventListener('click',e=>{const el=e.target.closest?.('[data-action]');if(!el)return;const action=el.dataset.action;if(action==='sync-initialize'){e.preventDefault();e.stopImmediatePropagation();void initializeRemote();return}if(action==='sync-now'){e.preventDefault();e.stopImmediatePropagation();if(!runtime.dataReady||sync.busy){toast(sync.busy?'Sincronização em andamento.':'Cofre em preparação.','info');return}if(!sync.workspaceReady){toast('Reconecte o Google Workspace.','error');return}if(!sync.key){secretModal();return}void performSync({manual:true});return}if(action==='sync-principal-restore'||action==='sync-principal-apply'||action==='sync-principal-archive'){e.preventDefault();e.stopImmediatePropagation();if(!e.isTrusted)return;if(action==='sync-principal-restore')principalRestoreModal();else if(action==='sync-principal-apply')void applyPrincipalBackup();else void exportPriorReplica();return}if(action==='sync-identity-check'){e.preventDefault();e.stopImmediatePropagation();void showConnectionIdentity();return}if(action==='sync-secret-config'){e.preventDefault();e.stopImmediatePropagation();secretModal();return}if(action==='sync-secret-show'){e.preventDefault();e.stopImmediatePropagation();if(sync.secretCode)showRecoveryCode();else secretModal();return}if(action==='sync-secret-save'){e.preventDefault();e.stopImmediatePropagation();const code=String(document.getElementById('rm-sync-secret-input')?.value||'').trim();void(async()=>{try{const key=runtime.key;if(!key||runtime.locked)throw Error('Cofre bloqueado.');await refreshWorkspaceAuthorization();if(!sync.workspaceReady)throw Error('Reconecte o Google Workspace.');const remote=await readPrivateVault();if(!remote)throw Error('Cofre remoto não localizado. Nenhuma chave foi substituída.');const incoming=await decryptEnvelope(validateEnvelope(remote.envelope),await importSyncKey(code));if(principalHold()){const local=await exportRawDatabase();if(!sameLocalSnapshot(local,incoming))throw Error('O cofre remoto não coincide com a base recebida do notebook. Sincronização permanece bloqueada; confira o notebook.');}if(runtime.locked||runtime.key!==key||!el.isConnected)throw Error('Cofre bloqueado durante a validação.');
+const localCopy=await exportRawDatabase();
+if(runtime.locked||runtime.key!==key||!el.isConnected)return;
+if(vaultFingerprint(localCopy)!==vaultFingerprint(incoming)&&meaningfulCount(localCopy)>0){
+  compareReplica(remote,incoming,localCopy,code);return;
+}
+await storeSecret(code);if(principalHold()){saveBaseline(incoming);localStorage.setItem(DIRTY_STORAGE,'0');localStorage.removeItem(PRINCIPAL_HOLD);}closeModal();setStatus('ready','Código validado com o cofre privado. Conferindo dados…');if(runtime.dataReady)await performSync({manual:true})}catch(err){setStatus('error',err?.message||'Não foi possível validar o código.');toast(err?.message||'Não foi possível validar o código.','error')}})();return}if(action==='sync-conflicts'){e.preventDefault();e.stopImmediatePropagation();void showConflictReview();return}if(action==='sync-one-local'||action==='sync-one-remote'){e.preventDefault();e.stopImmediatePropagation();const key=decodeURIComponent(el.dataset.key||'');void resolveOneConflict(key,action==='sync-one-local'?'local':'remote');return}},true);
 export function waitingForVault(){
   return principalHold()||Boolean(sync.remoteExists&&!sync.key)||sync.status==='conflict'||sync.status==='error';
 }
