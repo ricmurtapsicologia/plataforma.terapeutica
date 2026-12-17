@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>null},configurable:true});
+const {data,todayISO}=await import('../assets/js/state.js');
+const {renderAppointments:render}=await import('../assets/js/modules/appointments.js');
+assert.match(render(),/Base local vazia/);
+data.patients=[{id:'t',name:'Teste'}];
+data.appointments=['08:00','20:00'].map((time,id)=>({patientId:'t',time,date:todayISO(),id:String(id)}));
+assert.match(render(),/mais de uma sessão/);
+data.appointments[0].status='Cancelada';
+assert.doesNotMatch(render(),/mais de uma sessão|Base local vazia/);
