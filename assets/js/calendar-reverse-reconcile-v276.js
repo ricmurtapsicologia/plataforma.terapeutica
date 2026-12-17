@@ -1,3 +1,5 @@
+import {waitingForVault} from './secure-sync-v260.js';
+import {calendarSlotAllowed} from './weekly-schedule-v414.mjs';
 import {calendarCanMove} from './clinical-source-precedence-v401.mjs';
 import {data,runtime,uid,nowISO} from './state.js';
 import {bulkPutEncrypted} from './database.js';
@@ -116,7 +118,7 @@ function stableLinkedAppointment(event){
 }
 
 async function reconcileCalendarDates({force=false}={}){
-  if(running||runtime.locked||!runtime.dataReady||!runtime.key||!navigator.onLine)return{created:0,linked:0,rescheduled:0};
+  if(running||waitingForVault()||runtime.integrityBlocked||runtime.locked||!runtime.dataReady||!runtime.key||!navigator.onLine)return{created:0,linked:0,rescheduled:0};
   const last=Number(localStorage.getItem(SCAN_STORAGE)||0);
   if(!force&&last&&Date.now()-last<SCAN_COOLDOWN_MS)return{created:0,linked:0,rescheduled:0};
   const token=await loadToken();
@@ -124,6 +126,7 @@ async function reconcileCalendarDates({force=false}={}){
   running=true;
   try{
     const events=await listCalendarEvents(token),changes=[];
+    if(waitingForVault()||runtime.integrityBlocked||runtime.locked||!runtime.dataReady||!runtime.key)return{created:0,linked:0,rescheduled:0};
     let created=0,linked=0,rescheduled=0;
     for(const event of events){
       const patient=uniquePatient(eventPatientToken(event)),parts=localParts(event);
@@ -134,6 +137,7 @@ async function reconcileCalendarDates({force=false}={}){
       // Resolve by either stable identifier before any date-based fallback so a
       // move performed from ChatGPT updates the same encrypted appointment.
       const stable=stableLinkedAppointment(event);
+      if(stable&&!calendarSlotAllowed(data,patient.id,parts,stable))continue;
       if(stable){
         if(stable.patientId!==patient.id||stable.status==='Cancelada'||stable.attendanceStatus==='Desmarcou')continue;
         if(applyCalendarSlot(stable,event.id,parts)){
@@ -146,6 +150,7 @@ async function reconcileCalendarDates({force=false}={}){
       const sameSlot=arr(data.appointments).filter(a=>a?.patientId===patient.id&&a?.date===parts.date&&a?.time===parts.time&&a?.status!=='Cancelada'&&(!a.calendarEventId||a.calendarEventId===event.id));
       if(sameSlot.length>1)continue;
       const existing=sameSlot[0];
+      if(!calendarSlotAllowed(data,patient.id,parts,existing))continue;
       if(existing){
         if(applyCalendarSlot(existing,event.id,parts)){
           changes.push(existing);

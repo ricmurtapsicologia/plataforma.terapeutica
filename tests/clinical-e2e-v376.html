@@ -3,6 +3,10 @@
 <title>Clinical E2E v3.7.6</title>
 <pre id="out">RUNNING</pre>
 <script type="module">
+if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){
+  document.body.textContent='Teste restrito a ambiente local isolado.';
+  throw Error('Local test only');
+}
 const out=document.getElementById('out');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const assert=(condition,message)=>{if(!condition)throw new Error(message)};

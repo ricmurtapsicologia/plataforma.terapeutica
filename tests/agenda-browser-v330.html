@@ -6,14 +6,18 @@
 <button id="session" type="button" data-action="appointment-open" data-id="a1">Abrir sessão</button>
 <pre id="result">RUNNING</pre>
 <script type="module">
+if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){
+  document.body.textContent='Teste restrito a ambiente local isolado.';
+  throw Error('Local test only');
+}
 const result=document.getElementById('result');
 const fail=message=>{result.textContent=`AGENDA_V330_FAIL: ${message}`;throw new Error(message)};
 const assert=(condition,message)=>{if(!condition)fail(message)};
 const wait=async(check,timeout=3500)=>{const start=Date.now();while(Date.now()-start<timeout){if(await check())return true;await new Promise(r=>setTimeout(r,25))}return false};
 
 try{
-  const state=await import('../assets/js/state.js?v=3.3.0');
-  const db=await import('../assets/js/database.js?v=3.3.0');
+  const state=await import('../assets/js/state.js');
+  const db=await import('../assets/js/database.js');
   try{await db.deleteDatabase()}catch{}
   const vault=await db.createVault('agenda-v330-probe');
   state.runtime.key=vault.key;state.runtime.locked=false;state.runtime.dataReady=true;state.runtime.route='agenda';
@@ -25,7 +29,7 @@ try{
   let prepared='',newPaymentClicks=0;
   globalThis.__rmSessionPayments={prepareAppointment:id=>{prepared=id}};
   document.addEventListener('click',event=>{if(event.target.closest?.('[data-action="new-payment"]'))newPaymentClicks++});
-  await import('../assets/js/agenda-controller-v330.js?v=3.3.0');
+  await import('../assets/js/agenda-controller-v330.js');
 
   assert(globalThis.__rmAgendaController?.owner==='agenda-controller-v330','single controller owner missing');
   assert(globalThis.__rmAgendaController?.listenerCount===1,'controller listener count is not one');
@@ -40,21 +44,31 @@ try{
   let stored=await db.getDecryptedById('appointments','a1',vault.key);assert(stored.status==='Realizada','Presente did not transition status to Realizada');
 
   document.querySelector('[data-action="agenda-attendance-v330"][data-status="Faltou"]').click();
-  assert(await wait(async()=>((await db.getDecryptedById('appointments','a1',vault.key))?.attendanceStatus==='Faltou')),'Faltou did not persist');
-
+  assert(await wait(()=>document.querySelector('#toast-region').textContent.includes('não pode ser revertido')),'confirmed attendance was not protected');
+  assert((await db.getDecryptedById('appointments','a1',vault.key)).attendanceStatus==='Presente','confirmed session reverted');
+  const second={...appointment,id:'a2',clinicalSessionId:'a2',date:'2026-08-28'};
+  await db.putEncrypted('appointments',second,vault.key);
+  state.data.appointments.push(second);
+  const open=document.getElementById('session');
+  open.dataset.id='a2';open.click();
+  document.querySelector('[data-action="agenda-attendance-v330"][data-status="Faltou"]').click();
+  assert(await wait(()=>state.data.appointments.find(a=>a.id==='a2').attendanceStatus==='Faltou'),'absence did not persist');
   document.querySelector('[data-action="agenda-attendance-v330"][data-status="Desmarcou"]').click();
-  assert(await wait(async()=>((await db.getDecryptedById('appointments','a1',vault.key))?.attendanceStatus==='Desmarcou')),'Desmarcou did not persist');
-  stored=await db.getDecryptedById('appointments','a1',vault.key);assert(stored.status==='Cancelada','Desmarcou did not transition to Cancelada');
-
+  assert(await wait(()=>state.data.appointments.find(a=>a.id==='a2').status==='Cancelada'),'cancellation did not persist');
+  assert((await db.getDecryptedById('appointments','a2',vault.key)).attendanceStatus==='Desmarcou','cancellation missing in storage');
+  const third={...appointment,id:'a3',clinicalSessionId:'a3',date:'2026-08-29'};
+  await db.putEncrypted('appointments',third,vault.key);
+  state.data.appointments.push(third);
+  open.dataset.id='a3';open.click();
   document.querySelector('[data-action="agenda-reschedule-v330"]').click();
   document.getElementById('agenda-v330-reschedule-date').value='2026-08-27';
   document.getElementById('agenda-v330-reschedule-time').value='19:30';
   document.querySelector('[data-action="agenda-reschedule-save-v330"]').click();
-  assert(await wait(async()=>{const a=await db.getDecryptedById('appointments','a1',vault.key);return a?.date==='2026-08-27'&&a?.time==='19:30'}),'reschedule did not persist');
+  assert(await wait(async()=>{const a=await db.getDecryptedById('appointments','a3',vault.key);return a?.date==='2026-08-27'&&a?.time==='19:30'}),'reschedule did not persist');
 
   document.querySelector('[data-action="agenda-payment-v330"]').click();
-  assert(prepared==='a1','payment was not prepared with canonical appointment id');
-  assert(newPaymentClicks===1,'new payment action was not invoked exactly once');
+  assert(prepared==='a3','payment was not prepared with canonical appointment id');
+  assert(newPaymentClicks===0&&document.querySelectorAll('[data-action=save-payment]').length===1,'payment must open a single linked form');
 
   state.runtime.route='settings';
   for(let i=0;i<100;i++)document.dispatchEvent(new CustomEvent('rm:rendered',{detail:{route:'settings'}}));
@@ -65,10 +79,9 @@ try{
   assert(document.querySelectorAll('#modal-root .modal').length===1,'repeated rendering caused duplicate modal handling');
   assert(document.getElementById('session').tagName==='BUTTON','appointment-open must remain keyboard-native button semantics');
 
-  document.querySelector('[data-action="agenda-delete-request-v330"]').click();
-  assert(document.querySelector('[data-action="agenda-delete-confirm-v330"]'),'delete action does not require explicit confirmation');
-  const beforeDelete=await db.getDecryptedById('appointments','a1',vault.key);assert(beforeDelete?.id==='a1','delete request removed appointment before confirmation');
-
+  assert(document.querySelector('[data-action="clinical-archive-request-v407"]'),'password-protected archive missing');
+  assert(!document.querySelector('[data-action="agenda-delete-confirm-v330"]'),'unexpected direct removal');
+  assert((await db.getDecryptedById('appointments','a3',vault.key))?.id==='a3','opening archive controls removed appointment');
   result.textContent='AGENDA_V330_BROWSER_PASS';
 }catch(error){if(!String(result.textContent).includes('FAIL'))result.textContent=`AGENDA_V330_FAIL: ${error?.message||error}`;throw error}
 </script>

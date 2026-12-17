@@ -6,6 +6,10 @@
 <div id="modal-root"></div><div id="toast-region"></div>
 <pre id="result">RUNNING</pre>
 <script type="module">
+if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){
+  document.body.textContent='Teste restrito a ambiente local isolado.';
+  throw Error('Local test only');
+}
 import {runtime,data} from '../assets/js/state.js';
 import {createVault,getDecryptedById} from '../assets/js/database.js';
 import '../assets/js/session-tcc-prep-v360.js';

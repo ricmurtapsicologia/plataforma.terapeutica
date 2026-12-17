@@ -7,7 +7,7 @@ assert.ok(body,'Canonical import map missing');
 assert.ok(index.includes("'sha256-"+createHash('sha256').update(body).digest('base64')+"'"),'Import map CSP hash mismatched');
 const {imports}=JSON.parse(body);
 for(const p of ['database.js','secure-sync-v260.js','drive-appdata-storage-v260.js','sync-merge-v260.mjs','clinical-reconcile-v270.js','gemini-mail-receipt-v402.mjs']){
- const key='./assets/js/'+p,target=key+'?rev='+(['secure-sync-v260.js','drive-appdata-storage-v260.js'].includes(p)?'vault-inventory-v411':p==='sync-merge-v260.mjs'?'private-sync-v409':['database.js','clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(p)?'clinical-integrity-v410':'clinical-runtime-v408');
+ const key='./assets/js/'+p,target=key+'?rev='+(['secure-sync-v260.js','database.js'].includes(p)?'weekly-v414':p==='drive-appdata-storage-v260.js'?'vault-inventory-v411':p==='sync-merge-v260.mjs'?'private-sync-v409':['clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(p)?'clinical-integrity-v410':'clinical-runtime-v408');
  for(const suffix of ['', '?v=3.9.3&rev=clinical-durability-v404','?v=3.9.3&rev=clinical-runtime-v408'])assert.equal(imports[key+suffix],target);
 }
 const settings=fs.readFileSync('assets/js/modules/settings.js','utf8');

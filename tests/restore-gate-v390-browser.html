@@ -2,6 +2,10 @@
 <html lang="pt-BR"><head><meta charset="utf-8"><title>Backup gate v390 · synthetic browser probe</title></head>
 <body><div id="app"></div><div id="toast-region"></div><pre id="result">RUNNING</pre>
 <script type="module">
+if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){
+  document.body.textContent='Teste restrito a ambiente local isolado.';
+  throw Error('Local test only');
+}
 import {createVault,putEncrypted,rawStoreCounts} from '../assets/js/database.js';
 import {createBackup,verifyBackupFile,backupStatus} from '../assets/js/backup.js';
 import {assessBackupGate} from '../assets/js/clinical-value-core-v390.mjs';
@@ -11,6 +15,13 @@ const assert=(condition,message)=>{if(!condition)throw new Error(message)};
 try{
  const {key}=await createVault('SYNTHETIC_BACKUP_GATE_ONLY');
  runtime.key=key;runtime.locked=false;runtime.dataReady=true;
+ let emptyBlocked=false;
+ try{await createBackup()}catch(e){emptyBlocked=e.message.includes('vazio')}
+ assert(emptyBlocked,'Empty vault was accepted');
+ await putEncrypted('patients',{id:'SYNTHETIC_PATIENT_P1',name:'Pessoa de teste',status:'Ativo',updatedAt:new Date().toISOString()},key);
+ let overwriteBlocked=false;
+ try{await createVault('synthetic-second-vault')}catch(e){overwriteBlocked=e.message.includes('Já existem dados')}
+ assert(overwriteBlocked,'Existing vault could be overwritten');
  await putEncrypted('notes',{id:'SYNTHETIC_NOTE_P1',patientId:'SYNTHETIC_PATIENT_P1',text:'CONTEÚDO SINTÉTICO',updatedAt:new Date().toISOString()},key);
  assert(assessBackupGate(await backupStatus(),null).code==='BACKUP_REQUIRED','pilot unlocked without backup');
  const before=await rawStoreCounts(),created=await createBackup();

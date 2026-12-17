@@ -274,8 +274,16 @@ export async function vaultExists(){return Boolean(await getMeta('vault'))}
 export async function createVault(password){
   if(!password)throw new Error('Digite a senha.');
   const salt=randomBytes(16),key=await deriveKey(password,salt,NEW_VAULT_ITERATIONS),verifier=await makeVerifier(key);
-  await setMeta('vault',{format:'rm-local-data',version:3,salt:bytesToB64(salt),iterations:NEW_VAULT_ITERATIONS,verifier,createdAt:new Date().toISOString()});
-  await setMeta('schemaVersion',SCHEMA_VERSION);return{key,salt};
+  const db=await openDatabase(),tx=db.transaction(['meta',...STORE_NAMES],'readwrite'),done=txDone(tx);
+  const meta=tx.objectStore('meta');
+  const [existing,...counts]=await Promise.all([requestAsPromise(meta.get('vault')),...STORE_NAMES.map(name=>requestAsPromise(tx.objectStore(name).count()))]);
+  if(existing||counts.some(n=>n>0)){
+    tx.abort();await done.catch(()=>{});
+    throw Error('Já existem dados neste dispositivo. Abra o cofre existente antes de continuar.');
+  }
+  meta.add({key:'vault',value:{format:'rm-local-data',version:3,salt:bytesToB64(salt),iterations:NEW_VAULT_ITERATIONS,verifier,createdAt:new Date().toISOString()}});
+  meta.put({key:'schemaVersion',value:SCHEMA_VERSION});
+  await done;return{key,salt};
 }
 export async function unlockVault(password){
   if(!password)throw new Error('Digite a senha.');

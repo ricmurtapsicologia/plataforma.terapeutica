@@ -1,5 +1,9 @@
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><title>P0 Browser Persistence</title></head><body><pre id="result">PENDING</pre><script type="module">
+if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){
+  document.body.textContent='Teste restrito a ambiente local isolado.';
+  throw Error('Local test only');
+}
 import {createVault,bulkPutEncryptedAtomic,getDecryptedById,deleteDatabase,exportRawDatabase,importRawDatabase,putEncrypted,reconcileValidatedSnapshots,clearStore,clearAll} from '../assets/js/database.js';
 import {runtime,STORE_NAMES} from '../assets/js/state.js';
 import {encryptJson} from '../assets/js/crypto.js';

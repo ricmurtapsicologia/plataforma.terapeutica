@@ -4,6 +4,7 @@ import {loadWorkspaceAuthorization,CALENDAR_SCOPE} from './google-workspace-toke
 import {openWhatsApp} from './communications.js';
 import {toast,fmtDate} from './ui.js';
 
+import {waitingForVault} from './secure-sync-v260.js';
 const VERSION='3.0.1';
 const CORE_URL='https://secretaria-digital-core.vercel.app/api/runtime';
 const TIMEZONE='America/Sao_Paulo';
@@ -106,6 +107,7 @@ function paintStatus(){
 }
 
 async function cycle({force=false}={}){
+  if(waitingForVault()||runtime.integrityBlocked)return;
   if(runtime.locked||!runtime.dataReady||!runtime.key||!navigator.onLine)return;
   if(!force&&Date.now()-lastCycleAt<15_000)return;lastCycleAt=Date.now();
   const auth=await loadWorkspaceAuthorization([CALENDAR_SCOPE]);if(!auth.ok){updateStatus('waiting-google','Conecte ou renove o Google Workspace.');return}

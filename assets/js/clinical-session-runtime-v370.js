@@ -1,3 +1,4 @@
+import {validateSlot} from './weekly-schedule-v414.mjs';
 import {data,runtime,selectedPatient,todayISO,nowISO,uid,preferences} from './state.js';
 import {putEncrypted,getDecryptedById,deleteRecord} from './database.js';
 import {toast,modal,closeModal,esc,fmtDate} from './ui.js';
@@ -115,6 +116,7 @@ function currentTime(){const d=new Date();return`${String(d.getHours()).padStart
 async function createAdHocAppointment(patient){
   if(!runtime.key)throw new Error('Sessão encerrada. Entre novamente na plataforma.');
   const stamp=nowISO(),appointment={id:uid('appt'),patientId:patient.id,date:todayISO(),time:currentTime(),duration:Number(preferences.defaultSessionMinutes)||50,status:'Confirmada',attendanceStatus:'',modality:patient.modality||'On-line',recurrence:'Avulso',note:'Sessão avulsa iniciada manualmente pela plataforma.',sessionOrigin:'manual-flex-start',createdAt:stamp,updatedAt:stamp};
+  validateSlot(data,appointment);
   await putEncrypted('appointments',appointment,runtime.key);
   const stored=await getDecryptedById('appointments',appointment.id,runtime.key);
   if(!stored||stored.id!==appointment.id||stored.updatedAt!==appointment.updatedAt)throw new Error('A sessão avulsa não passou na verificação de gravação.');

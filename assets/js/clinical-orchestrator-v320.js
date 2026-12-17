@@ -1,5 +1,5 @@
 import {runtime} from './state.js';
-import {performSync} from './secure-sync-v260.js';
+import {performSync,waitingForVault} from './secure-sync-v260.js';
 import {reconcileGemini} from './clinical-reconcile-v270.js';
 import {reconcileClinicalIntakes} from './clinical-intake-runtime-v310.js';
 import {loadWorkspaceAuthorization,WORKSPACE_REQUIRED_SCOPES} from './google-workspace-token-v260.js';
@@ -31,6 +31,10 @@ async function run({force=false,reason='automatic'}={}){
     const auth=await ensureWorkspaceAuthorization();step(steps,'Google',auth.ok?'ok':'attention',workspaceDetail(auth));
     if(auth.ok){
       try{const ok=await performSync({manual:true});step(steps,'Dados',ok?'ok':'attention',ok?'Cofre privado sincronizado.':'O cofre privado precisa de configuração ou revisão.')}catch(err){step(steps,'Dados','error',err?.message||'Falha na sincronização privada.')}
+      if(waitingForVault()){
+        emit('attention','Confira o cofre privado antes de importar novos dados.',steps);
+        return false;
+      }
       try{await sleep(250);const calendar=await requestCalendarRefresh();step(steps,'Agenda',calendar.status==='connected'?'ok':calendar.status==='error'?'error':'attention',calendar.detail||'Agenda Google conferida.')}catch(err){step(steps,'Agenda','error',err?.message||'Falha na Agenda Google.')}
 
       let autofix=null;

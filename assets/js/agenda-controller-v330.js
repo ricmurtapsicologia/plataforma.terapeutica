@@ -1,3 +1,4 @@
+import {validateSlot} from './weekly-schedule-v414.mjs';
 import {data,runtime,patientById,nowISO,todayISO} from './state.js';
 import {putEncrypted,getDecryptedById,deleteRecord} from './database.js';
 import {openWhatsApp} from './communications.js';
@@ -5,8 +6,10 @@ import {modal,closeModal,toast,esc,fmtDate,money} from './ui.js';
 import {paymentStateForAppointment} from './payment-status-v322.mjs';
 import {AGENDA_VERSION,transitionAttendance,appointmentsConflict} from './agenda-domain-v330.mjs';
 
+import {weeklyAction} from './weekly-editor-v414.js';
 const OWNER='agenda-controller-v330';
 const ACTIONS=new Set([
+  'weekly-open','weekly-preview','weekly-disable',
   'appointment-open',
   'agenda-attendance-v330',
   'agenda-reschedule-v330',
@@ -113,6 +116,10 @@ async function saveReschedule(){
   const date=q('#agenda-v330-reschedule-date')?.value||'',time=q('#agenda-v330-reschedule-time')?.value||'';
   if(!date||!time)throw new Error('Informe data e horário.');
   const next={...current,date,time,rescheduledAt:nowISO(),updatedAt:nowISO()};
+  if(current.weeklyHold)throw Error('Horário retirado da agenda. Use Nova sessão para criar um horário válido.');
+  const [h,m]=time.split(':').map(Number);
+  if(h*60+m+Number(current.duration||50)>1440)throw Error('O atendimento ultrapassa o fim do dia.');
+  validateSlot(data,next);
   const conflict=appointmentsConflict(data.appointments,next,id);
   if(conflict){const p=patientById(conflict.patientId);throw new Error(`Conflito de horário com ${patientName(p)}.`)}
   const stored=await persistAppointment(next);
@@ -181,6 +188,7 @@ async function confirmDelete(id){
 
 async function dispatch(action,element){
   noteAction(action);
+  if(action.startsWith('weekly-'))return weeklyAction(action);
   const id=element?.dataset?.id||'';
   if(action==='appointment-open')return showManage(id);
   if(action==='agenda-attendance-v330')return setAttendance(id,element.dataset.status||'');

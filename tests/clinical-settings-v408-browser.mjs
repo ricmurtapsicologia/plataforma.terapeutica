@@ -28,7 +28,7 @@ try{
  for(const file of ['database.js','secure-sync-v260.js','drive-appdata-storage-v260.js','sync-merge-v260.mjs','clinical-reconcile-v270.js','gemini-mail-receipt-v402.mjs']){
   const urls=await ev('Array.from(new Set(performance.getEntriesByType("resource").map(x=>x.name).filter(x=>new URL(x).pathname.endsWith("/'+file+'"))))');
   assert.equal(urls.length,1,'duplicate or missing runtime '+file+' '+JSON.stringify(urls));
-  assert.ok(urls[0].includes('rev='+(['secure-sync-v260.js','drive-appdata-storage-v260.js'].includes(file)?'vault-inventory-v411':file==='sync-merge-v260.mjs'?'private-sync-v409':['database.js','clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(file)?'clinical-integrity-v410':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
+  assert.ok(urls[0].includes('rev='+(['secure-sync-v260.js','database.js'].includes(file)?'weekly-v414':file==='drive-appdata-storage-v260.js'?'vault-inventory-v411':file==='sync-merge-v260.mjs'?'private-sync-v409':['clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(file)?'clinical-integrity-v410':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
  }
  await click('#rm-clinical-central-v408 [data-action=vault-gateway-all-v406]');
  try{await wait(()=>ev('document.querySelector("#modal-title")?.textContent.includes("Auditoria local do cofre")'),'trusted audit click');}catch(error){console.error('AUDIT DIAGNOSTIC',await ev('({status:document.querySelector("#rm-vault-audit-status")?.textContent,modal:document.querySelector("#modal-title")?.textContent,boot:window.__rmBootErrors})'));throw error;}

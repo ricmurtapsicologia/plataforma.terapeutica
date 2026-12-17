@@ -1,4 +1,6 @@
 import {data,runtime,patientById,todayISO} from './state.js';
+import {getMeta} from './database.js';
+import {waitingForVault} from './secure-sync-v260.js';
 import {decryptJson} from './crypto.js';
 import {toast,esc} from './ui.js';
 import {meetUrlFromEvent} from './clinical-session-domain-v370.mjs';
@@ -6,7 +8,8 @@ import {meetUrlFromEvent} from './clinical-session-domain-v370.mjs';
 const TOKEN_STORAGE='rm.google.calendar.token.v1';
 const PENDING_STORAGE='rm.google.calendar.pending.v240';
 const MIRROR_STORAGE='rm.google.calendar.mirror.v240';
-const SIGNATURE_STORAGE='rm.google.calendar.signature.v241';
+const SIGNATURE_STORAGE='rm.google.calendar.signature.v414';
+localStorage.removeItem('rm.google.calendar.signature.v241');
 const CALENDAR_SCOPE='https://www.googleapis.com/auth/calendar.events';
 const TIMEZONE=Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Sao_Paulo';
 const BASE='https://www.googleapis.com/calendar/v3/calendars/primary/events';
@@ -45,6 +48,7 @@ async function deleteEvent(value){
 
 async function upsert(a){
   if(!a?.id||!a.date||!a.time)return;
+  if(a.weeklyHold){removePending(a.id);return}
   if(a.status==='Cancelada'||a.attendanceStatus==='Desmarcou'){if(getMirror().has(a.id)||a.calendarEventId)await deleteEvent(a);return}
   const deterministic=await eventIdFor(a.id),existingId=String(a.calendarEventId||'').trim(),payload=eventPayload(a);
   let r;
@@ -114,15 +118,34 @@ async function ensureMeetForAppointment(a){
   return{url:ready.url,eventId:ready.event?.id||eventId,event:ready.event};
 }
 
-function relevant(){const today=todayISO(),mirror=getMirror();return arr(data.appointments).filter(a=>a?.id&&a?.date&&a?.time&&(a.date>=today||mirror.has(a.id))).slice(0,600)}
-function signature(list){return list.map(a=>[a.id,a.updatedAt||'',a.date||'',a.time||'',a.duration||'',a.status||'',a.attendanceStatus||'',a.patientId||'',a.calendarEventId||'',calendarPatientName(patientById(a.patientId))].join('|')).sort().join('\n')}
+function relevant(){const today=todayISO(),mirror=getMirror();return arr(data.appointments).filter(a=>a?.id&&a?.date&&a?.time&&!a.weeklyHold&&(a.date>=today||mirror.has(a.id))).slice(0,600)}
+async function signature(list){return eventIdFor(list.map(a=>[a.id,a.updatedAt||'',a.date||'',a.time||'',a.duration||'',a.status||'',a.attendanceStatus||'',a.patientId||'',a.calendarEventId||'',calendarPatientName(patientById(a.patientId))].join('|')).sort().join('\n'))}
 function appointmentLegacyKey(a){return`${a.date}|${a.time}|${normalizedName(calendarPatientName(patientById(a.patientId)))}`}
 function eventLegacyKey(e){const summary=String(e?.summary||'').trim();if(!/^Terapia\s+/i.test(summary)||e?.extendedProperties?.private?.rmSource==='plataforma-terapeutica')return'';const dt=String(e?.start?.dateTime||'');if(dt.length<16)return'';const name=normalizedName(summary.replace(/^Terapia\s+/i,''));return`${dt.slice(0,10)}|${dt.slice(11,16)}|${name}`}
 function dedupeWindow(list){const dates=list.map(a=>a?.date).filter(Boolean).sort();if(!dates.length)return null;const start=new Date(`${todayISO()}T00:00:00`),end=new Date(`${dates.at(-1)}T23:59:59`);end.setDate(end.getDate()+1);return{timeMin:start.toISOString(),timeMax:end.toISOString()}}
 async function listLegacyEvents(timeMin,timeMax){let pageToken='',out=[];do{const params=new URLSearchParams({singleEvents:'true',showDeleted:'false',maxResults:'2500',timeMin,timeMax,timeZone:TIMEZONE,q:'Terapia'});if(pageToken)params.set('pageToken',pageToken);const r=await gfetch(`${BASE}?${params}`);if(!r.ok)throw new Error(`Google Agenda respondeu ${r.status} ao verificar duplicações.`);const body=await r.json();out.push(...arr(body?.items));pageToken=String(body?.nextPageToken||'')}while(pageToken);return out}
-async function removeLegacyDuplicates(list){const window=dedupeWindow(list);if(!window)return 0;const wanted=new Set(list.map(appointmentLegacyKey));if(!wanted.size)return 0;const events=await listLegacyEvents(window.timeMin,window.timeMax);let removed=0;for(const e of events){const key=eventLegacyKey(e);if(!key||!wanted.has(key)||!e?.id)continue;const r=await gfetch(`${BASE}/${encodeURIComponent(e.id)}?sendUpdates=none`,{method:'DELETE'});if(!r.ok&&r.status!==404)throw new Error(`Google Agenda respondeu ${r.status} ao remover duplicação legada.`);if(r.ok||r.status===404)removed+=1}return removed}
-async function flushPending(){if(!tokenValid())return;for(const id of getPending()){const a=arr(data.appointments).find(x=>x?.id===id);try{if(a)await upsert(a);else await deleteEvent(id)}catch{break}}}
-async function reconcile({force=false,quiet=true}={}){if(busy||!runtime.dataReady)return;if(!tokenValid()){emit('disconnected','Renove o Google Workspace.');return}const list=relevant(),sig=signature(list);if(!force&&sig===localStorage.getItem(SIGNATURE_STORAGE)){emit('connected','Agenda Google atualizada.');return}busy=true;emit('syncing','Conferindo alterações da Agenda.');try{for(const a of list)await upsert(a);const removed=await removeLegacyDuplicates(list);const allIds=new Set(arr(data.appointments).map(a=>a?.id).filter(Boolean));for(const id of getMirror())if(!allIds.has(id))await deleteEvent(id);localStorage.setItem(SIGNATURE_STORAGE,sig);emit('connected',`${list.length} compromisso(s) conferido(s)${removed?` · ${removed} duplicação(ões) legada(s) removida(s)`:''}.`);if(!quiet)toast(removed?`Google Agenda conferida. ${removed} duplicação(ões) removida(s).`:'Google Agenda conferida.','success')}catch(err){emit('error',err.message||'Falha na Google Agenda.');if(!quiet)toast(err.message||'Não foi possível conferir a Agenda.','error')}finally{busy=false}}
+// A title and a time are insufficient evidence for deleting a third-party event.
+async function countLegacyMatches(list){
+  const window=dedupeWindow(list);
+  if(!window)return 0;
+  const wanted=new Set(list.filter(a=>a.status!=='Cancelada'&&a.attendanceStatus!=='Desmarcou').map(appointmentLegacyKey));
+  if(!wanted.size)return 0;
+  const events=await listLegacyEvents(window.timeMin,window.timeMax);
+  return events.filter(e=>e?.id&&wanted.has(eventLegacyKey(e))&&!list.some(a=>a.calendarEventId===e.id)).length;
+}
+function canSyncCalendar(){
+  return tokenValid()&&!runtime.locked&&runtime.dataReady&&!runtime.integrityBlocked&&!waitingForVault()&&data.patients.length>0;
+}
+async function removeIfDeleted(id){
+  if(!canSyncCalendar())return;
+  const removed=arr(await getMeta('syncTombstones')).some(t=>t.storeName==='appointments'&&t.id===id);
+  if(removed&&canSyncCalendar()&&!data.appointments.some(a=>a.id===id))await deleteEvent(id);
+}
+async function flushPending(){if(!canSyncCalendar())return;for(const id of getPending()){const a=arr(data.appointments).find(x=>x?.id===id);try{if(a)await upsert(a);else await removeIfDeleted(id)}catch{break}}}
+async function reconcile({force=false,quiet=true}={}){if(busy||!runtime.dataReady)return;if(!tokenValid()){emit('disconnected','Renove o Google Workspace.');return}if(!canSyncCalendar()){emit('waiting','Aguardando a base clínica vinculada.');return}const list=relevant();busy=true;try{const sig=await signature(list);if(!force&&sig===localStorage.getItem(SIGNATURE_STORAGE)){emit('connected','Agenda Google atualizada.');return}emit('syncing','Conferindo alterações da Agenda.');for(const a of list){
+    if(!canSyncCalendar())return;
+    if(data.appointments.includes(a))await upsert(a);
+  }const matches=await countLegacyMatches(list);const allIds=new Set(arr(data.appointments).map(a=>a?.id).filter(Boolean));for(const id of getMirror())if(!allIds.has(id))await removeIfDeleted(id);localStorage.setItem(SIGNATURE_STORAGE,sig);emit('connected',`${list.length} compromisso(s) conferido(s)${matches?` · ${matches} possível(is) duplicata(s) para revisão`:''}.`);if(!quiet)toast(matches?`Google Agenda conferida. ${matches} possível(is) duplicata(s) para revisão.`:'Google Agenda conferida.','success')}catch(err){emit('error',err.message||'Falha na Google Agenda.');if(!quiet)toast(err.message||'Não foi possível conferir a Agenda.','error')}finally{busy=false}}
 function queue({force=false,quiet=true,delay=500}={}){clearTimeout(reconcileTimer);reconcileTimer=setTimeout(()=>void reconcile({force,quiet}),delay)}
 
 function paintStatus(){if(runtime.locked)return;const top=document.querySelector('.top-actions');if(!top)return;let chip=document.getElementById('rm-calendar-status-v240');if(!chip){chip=document.createElement('button');chip.id='rm-calendar-status-v240';chip.type='button';chip.dataset.route='settings';top.insertBefore(chip,document.getElementById('clock-chip')||top.firstChild)}const label=lastStatus==='connected'?'Agenda ✓':lastStatus==='syncing'?'Agenda ↻':lastStatus==='error'||lastStatus==='disconnected'?'Agenda !':'Agenda •';chip.className=`rm-status-chip ${lastStatus==='connected'?'ok':lastStatus==='error'||lastStatus==='disconnected'?'error':'warn'}`;chip.textContent=label;chip.title='Estado da integração com Google Agenda'}
