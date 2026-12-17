@@ -64,7 +64,15 @@ if(a==='document-whatsapp'){const d=arr(data.documents).find(x=>x?.id===el.datas
 if(a==='new-consent'){showConsent();return}
 if(a==='edit-consent'){showConsent(el.dataset.id);return}
 if(a==='save-consent'){const p=selectedRequired(),id=q('#c-id')?.value||uid('cons'),prior=arr(data.consents).find(x=>x?.id===id),obj={...(prior||{}),id,patientId:p.id,type:q('#c-type')?.value,version:sanitizeText(q('#c-version')?.value),date:q('#c-date')?.value,status:q('#c-status')?.value,note:sanitizeText(q('#c-note')?.value),createdAt:prior?.createdAt||nowISO()};await saveEntity('consents',obj);if(obj.type==='Comunicação por WhatsApp'&&obj.status==='Aceito'){p.communicationPreferences={...(p.communicationPreferences||{}),whatsappConsent:true};await saveEntity('patients',p)}if(obj.type==='Comunicação por e-mail'&&obj.status==='Aceito'){p.communicationPreferences={...(p.communicationPreferences||{}),emailConsent:true};await saveEntity('patients',p)}closeModal();rerender();toast('Consentimento atualizado.','success');return}
-if(a==='export-backup'){await createBackup();toast('Backup gerado.','success');return}
+if(a==='export-backup'){
+  el.disabled=true;
+  try{
+    const x=await createBackup();
+    modal('Backup atual gerado',`<p>Confira o arquivo recém-gerado na lista de downloads do navegador.</p><p><strong>Arquivo:</strong> ${esc(x.filename)}</p><p><strong>Exportação:</strong> ${esc(new Date(x.exportedAt).toLocaleString('pt-BR'))}</p><p><strong>Pacientes:</strong> ${x.counts.patients} · <strong>Prontuários:</strong> ${x.counts.records} · <strong>Agendamentos:</strong> ${x.counts.appointments} · <strong>Pagamentos:</strong> ${x.counts.payments}</p><p class="small muted">SHA-256: ${esc(x.digest)}</p>`,`<button class="btn" data-action="close-modal">Fechar</button>`);
+    toast('Arquivo atual preparado para download.','success');
+  }finally{el.disabled=false}
+  return
+}
 if(a==='verify-backup'||a==='restore-backup'){pendingFileAction=a;const input=q('#file-input');input.accept='.rmvault,application/json';input.value='';input.click();return}
 if(a==='verify-audit'){const result=await verifyActivityChain();toast(result.ok?`Trilha local íntegra: ${result.count} eventos.`:`Inconsistência detectada no evento ${result.id}.`,result.ok?'success':'error');return}
 if(a==='test-notification'){await requestNotificationPermission();showLocalNotification('Lembrete local','A plataforma está aberta e a notificação local foi autorizada.',{silentStart:preferences.silentStart,silentEnd:preferences.silentEnd});toast('Notificação local solicitada.','success');return}
