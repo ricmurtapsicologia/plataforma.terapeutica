@@ -30,6 +30,19 @@ try{
   assert.equal(urls.length,1,'duplicate or missing runtime '+file+' '+JSON.stringify(urls));
   assert.ok(urls[0].includes('rev='+(file==='secure-sync-v260.js'?'replica-v415':file==='database.js'?'clinical-guard-v417':file==='drive-appdata-storage-v260.js'?'vault-inventory-v411':file==='sync-merge-v260.mjs'?'private-sync-v409':['clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(file)?'clinical-integrity-v410':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
  }
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:800,deviceScaleFactor:1,mobile:false});
+ await ev('window.__rmNavigate("today");true');
+ await wait(()=>ev('Boolean(document.querySelector(".bp-hero"))'),'blueprint home');
+ assert.equal(await ev('getComputedStyle(document.querySelector(".bp-mobile-nav")).display'),'grid');
+ await click('.bp-mobile-nav [data-route="records"]');
+ await wait(()=>ev('document.querySelector("#main-content h1")?.textContent==="Prontuários"'),'record queue');
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+ assert.equal(await ev('getComputedStyle(document.querySelector(".bp-mobile-nav")).display'),'none');
+ await click('.sidebar [data-route="today"]');
+ await wait(()=>ev('Boolean(document.querySelector(".bp-home-grid"))'),'desktop blueprint home');
+ console.log('BLUEPRINT_V21_BROWSER_PASS');
+ await ev('window.__rmNavigate("settings");true');
+ await wait(()=>ev('Boolean(document.querySelector("#rm-clinical-central-v408 [data-action=gemini-reconcile-v270]"))'),'settings restored');
  await click('#rm-clinical-central-v408 [data-action=vault-gateway-all-v406]');
  try{await wait(()=>ev('document.querySelector("#modal-title")?.textContent.includes("Auditoria local do cofre")'),'trusted audit click');}catch(error){console.error('AUDIT DIAGNOSTIC',await ev('({status:document.querySelector("#rm-vault-audit-status")?.textContent,modal:document.querySelector("#modal-title")?.textContent,boot:window.__rmBootErrors})'));throw error;}
  await click('#modal-root [data-action=close-modal]');
@@ -73,16 +86,5 @@ try{
  })()`);
  assert.deepEqual(replacement,{denied:true,unchanged:true,lossBlocked:true,lossUnchanged:true,archived:true,equivalent:true,patients:2});
  console.log('PRINCIPAL_REPLICA_RESTORE_PASS');
- await call('Emulation.setDeviceMetricsOverride',{width:390,height:800,deviceScaleFactor:1,mobile:false});
- await ev('window.__rmNavigate("today");true');
- await wait(()=>ev('Boolean(document.querySelector(".bp-hero"))'),'blueprint home');
- assert.equal(await ev('getComputedStyle(document.querySelector(".bp-mobile-nav")).display'),'grid');
- await click('.bp-mobile-nav [data-route="records"]');
- await wait(()=>ev('document.querySelector("#main-content h1")?.textContent==="Prontuários"'),'record queue');
- await call('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
- assert.equal(await ev('getComputedStyle(document.querySelector(".bp-mobile-nav")).display'),'none');
- await click('.sidebar [data-route="today"]');
- await wait(()=>ev('Boolean(document.querySelector(".bp-home-grid"))'),'desktop blueprint home');
- console.log('BLUEPRINT_V21_BROWSER_PASS');
  console.log('CLINICAL_SETTINGS_V408_BROWSER_PASS: canonical modules, audit, missing permission, Gmail fixture recovery, idempotence, backup');
 }finally{socket?.close();chrome.kill();await sleep(500);await fs.rm(profile,{recursive:true,force:true}).catch(()=>{});}
