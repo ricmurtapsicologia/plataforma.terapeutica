@@ -1,0 +1,38 @@
+:root{--sidebar:224px}
+[data-theme=light],:root{--bg:#f3f7f6;--surface:#fff;--surface2:#e7f4ef;--text:#16393d;--muted:#50686d;--primary:#087f77;--primary2:#076f69;--line:#d4e3df;--shadow:0 14px 40px #16393d12;--shadow-sm:0 3px 12px #16393d08;--radius:16px}
+[data-theme=dark]{--bg:#101c1d;--surface:#182b2b;--surface2:#233d38;--text:#e8f3ef;--muted:#b5cfc9;--primary:#58baab;--primary2:#9cdbcf;--line:#36524e}
+.bp-shell .sidebar .nav-link{border-radius:12px;min-height:46px}
+.bp-shell .sidebar .nav-link.active{background:var(--surface2);color:var(--primary2)}
+.bp-shell .page-head .eyebrow{display:none}
+.bp-shell .page-head h1{font-size:clamp(1.55rem,2.5vw,2.15rem)}
+.bp-shell .card,.bp-shell .metric{box-shadow:none}
+.bp-shell .btn{border-radius:10px;box-shadow:none}
+.bp-shell .btn:not(.secondary):not(.ghost):not(.danger){background:#076f69;color:white}
+.bp-hero{padding:28px 30px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(90deg,#e5f4f0 15%,#e5f4f0ee 28%,#e5f4f066 60%,transparent 100%),url('../images/serra-blueprint.webp') right center/cover;min-height:212px;color:#16393d;display:flex;flex-direction:column;justify-content:center;gap:10px}
+.bp-hero h2{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.8rem,3vw,2.7rem);line-height:1.1;margin:0}
+.bp-hero p{margin:0;font-weight:600;font-size:.92rem}.bp-hero .btn.secondary{background:white;color:#076f69}
+.bp-eyebrow{font-size:.75rem;font-weight:800;color:#076f69;letter-spacing:.025em}
+.bp-hero .bp-timer{font-size:1.45rem;font-variant-numeric:tabular-nums}
+.bp-home-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.bp-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line);min-width:0}
+.bp-row:last-child{border-bottom:0}.bp-row>div{flex:1 1 100px;min-width:0;overflow-wrap:anywhere}.bp-row>time{font-weight:750;font-variant-numeric:tabular-nums}.bp-row .btn{font-size:.78rem;min-height:44px;padding:8px 10px}
+.bp-shell .bp-mobile-nav{display:none}
+.bp-shell .rm-patient-workbench,.bp-shell #patient-workspace{min-width:0}
+@media(max-width:900px){
+ .bp-home-grid{grid-template-columns:minmax(0,1fr)}
+ .bp-pending{order:-1}
+ .bp-shell .bp-mobile-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;bottom:0;left:0;right:0;z-index:180;background:var(--surface);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom));gap:2px}
+ .bp-mobile-nav button{min-width:0;border:0;border-radius:12px;background:transparent;color:var(--muted);font-size:clamp(.65rem,2.6vw,.78rem);min-height:48px;display:grid;place-items:center;padding:3px 0}
+ .bp-mobile-nav button span{font-size:1.2rem;line-height:1.1}
+ .bp-mobile-nav button[aria-current=page]{background:var(--surface2);color:var(--primary2);font-weight:800}
+ .bp-shell .content{padding-bottom:calc(94px + env(safe-area-inset-bottom))!important}
+ .bp-hero{padding:20px;min-height:190px;background:linear-gradient(90deg,#e5f4f0 10%,#e5f4f0dd 45%,#e5f4f055 100%),url('../images/serra-blueprint.webp') right center/cover}
+ .bp-row .badge{white-space:normal}.bp-row .btn{max-width:100%}
+ .bp-shell .grid-2{grid-template-columns:minmax(0,1fr)}
+}
+.bp-plan-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}
+.bp-plan-compare>article{min-width:0;background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-wrap:anywhere}
+.bp-plan-compare>article:empty{display:none}.bp-plan-compare>article:only-child{grid-column:1/-1}
+.bp-indicators summary{cursor:pointer;font-weight:700;color:var(--primary2)}
+.bp-indicators>section:first-of-type{margin-top:16px}
+@media(max-width:900px){.bp-plan-compare{grid-template-columns:1fr}}
