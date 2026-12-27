@@ -413,6 +413,20 @@ async function archiveBeforePrincipalReplacement(snapshot){
   return id;
  }finally{archive.close()}
 }
+export async function assertPrincipalPreservesHistory(prior,incoming,currentKey,sourceKey){
+ for(const name of STORE_NAMES){
+  const next=new Map((incoming.stores[name]||[]).map(row=>[row.id,row]));
+  for(const row of prior.stores[name]||[]){
+   const before=await decryptJson(currentKey,row.encrypted,name+':'+row.id);
+   if(before?.id!==row.id)throw Error('Identidade cifrada local inconsistente.');
+   if(name==='settings'&&!isClinicalArchive(before))continue;
+   const candidate=next.get(row.id);
+   if(!candidate)throw Error('Substituição bloqueada: histórico local ausente na origem. Use conciliação segura.');
+   const after=await decryptJson(sourceKey,candidate.encrypted,name+':'+row.id);
+   if(stable(before)!==stable(after))throw Error('Substituição bloqueada: histórico local divergente. Use conciliação segura.');
+  }
+ }
+}
 export async function replaceLocalFromPrincipalBackup(payload,password,{confirmed=false,expectedLocal=null}={}){
  if(!confirmed||!runtime.key||runtime.locked||!runtime.dataReady||!expectedLocal)throw Error('Confirmação e cofre desbloqueado obrigatórios.');
  const currentKey=runtime.key,meta=payload?.meta?.vault;
@@ -432,6 +446,11 @@ export async function replaceLocalFromPrincipalBackup(payload,password,{confirme
  }
  const prior=await exportRawDatabase();
  if(!sameLocalSnapshot(expectedLocal,prior)||runtime.key!==currentKey||runtime.locked)throw Error('A base local mudou durante a validação. Repita a operação.');
+ // A replica replacement must never hide existing clinical history. Compare
+ // decrypted values, not ciphertext (the source vault may use another key).
+ // Independent device preferences may differ; retained archive authorizations may not.
+ await assertPrincipalPreservesHistory(prior,payload,currentKey,sourceKey);
+ if(runtime.key!==currentKey||runtime.locked)throw Error('Sessão local mudou durante a conferência de histórico.');
  const archiveId=await archiveBeforePrincipalReplacement(prior);
  if(runtime.key!==currentKey||runtime.locked)throw Error('Sessão local mudou; substituição cancelada.');
  const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);

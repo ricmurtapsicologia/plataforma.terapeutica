@@ -16,10 +16,10 @@ try{
  socket.addEventListener('message',e=>{const x=JSON.parse(e.data);const p=pending.get(x.id);if(!p)return;pending.delete(x.id);clearTimeout(p.timer);x.error?p.reject(Error(x.error.message)):p.resolve(x.result);});
  function call(method,params={}){return new Promise((resolve,reject)=>{const id=++next;const timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout: '+method));},20000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});}
  async function ev(expression){const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
- async function click(selector){const b=await wait(()=>ev('(()=>{const b=document.querySelector('+JSON.stringify(selector)+');if(!b||b.disabled)return null;b.scrollIntoView({block:"center"});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()'),'button '+selector);await call('Input.dispatchMouseEvent',{type:'mouseMoved',...b});const hit=await ev('document.elementFromPoint('+b.x+','+b.y+')?.closest('+JSON.stringify(selector)+')!==null&&Boolean(document.elementFromPoint('+b.x+','+b.y+'))');assert.equal(hit,true,'Control covered: '+selector);await call('Input.dispatchMouseEvent',{type:'mousePressed',...b,button:'left',clickCount:1});await call('Input.dispatchMouseEvent',{type:'mouseReleased',...b,button:'left',clickCount:1});}
+ async function click(selector){const b=await wait(()=>ev('(()=>{const b=document.querySelector('+JSON.stringify(selector)+');if(!b||b.disabled)return null;b.scrollIntoView({block:"center",behavior:"instant"});const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;return document.elementFromPoint(x,y)?.closest('+JSON.stringify(selector)+')===b?{x,y}:null})()'),'button '+selector);await call('Input.dispatchMouseEvent',{type:'mouseMoved',...b});const hit=await ev('document.elementFromPoint('+b.x+','+b.y+')?.closest('+JSON.stringify(selector)+')!==null&&Boolean(document.elementFromPoint('+b.x+','+b.y+'))');assert.equal(hit,true,'Control covered: '+selector);await call('Input.dispatchMouseEvent',{type:'mousePressed',...b,button:'left',clickCount:1});await call('Input.dispatchMouseEvent',{type:'mouseReleased',...b,button:'left',clickCount:1});}
  await call('Page.enable');
  await call('Page.navigate',{url:'http://127.0.0.1:8765/index.html#settings'});
- await wait(()=>ev('Boolean(document.querySelector("#access-password"))'),'login');
+ await wait(()=>ev('Boolean(document.querySelector("#access-password:not(:disabled)"))'),'login');
  await ev('document.querySelector("#access-password").value="synthetic-v408-test-only";document.querySelector("[data-access-action=login]").click();true');
  await wait(()=>ev('window.__rmDataReady===true'),'data ready',45000);
  await wait(()=>ev('Boolean(document.querySelector("#rm-clinical-central-v408 [data-action=gemini-reconcile-v270]"))'),'central recovery');
@@ -28,7 +28,7 @@ try{
  for(const file of ['database.js','secure-sync-v260.js','drive-appdata-storage-v260.js','sync-merge-v260.mjs','clinical-reconcile-v270.js','gemini-mail-receipt-v402.mjs']){
   const urls=await ev('Array.from(new Set(performance.getEntriesByType("resource").map(x=>x.name).filter(x=>new URL(x).pathname.endsWith("/'+file+'"))))');
   assert.equal(urls.length,1,'duplicate or missing runtime '+file+' '+JSON.stringify(urls));
-  assert.ok(urls[0].includes('rev='+(file==='secure-sync-v260.js'?'replica-v415':file==='database.js'?'clinical-guard-v416':file==='drive-appdata-storage-v260.js'?'vault-inventory-v411':file==='sync-merge-v260.mjs'?'private-sync-v409':['clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(file)?'clinical-integrity-v410':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
+  assert.ok(urls[0].includes('rev='+(file==='secure-sync-v260.js'?'replica-v415':file==='database.js'?'clinical-guard-v417':file==='drive-appdata-storage-v260.js'?'vault-inventory-v411':file==='sync-merge-v260.mjs'?'private-sync-v409':['clinical-reconcile-v270.js','clinical-source-precedence-v401.mjs'].includes(file)?'clinical-integrity-v410':'clinical-runtime-v408')),'uncached revision not loaded: '+file);
  }
  await click('#rm-clinical-central-v408 [data-action=vault-gateway-all-v406]');
  try{await wait(()=>ev('document.querySelector("#modal-title")?.textContent.includes("Auditoria local do cofre")'),'trusted audit click');}catch(error){console.error('AUDIT DIAGNOSTIC',await ev('({status:document.querySelector("#rm-vault-audit-status")?.textContent,modal:document.querySelector("#modal-title")?.textContent,boot:window.__rmBootErrors})'));throw error;}
@@ -61,11 +61,17 @@ try{
   const old=await db.exportRawDatabase();
   let denied=false;try{await db.replaceLocalFromPrincipalBackup(payload,'wrong',{confirmed:true,expectedLocal:old})}catch{denied=true}
   const unchanged=db.sameLocalSnapshot(old,await db.exportRawDatabase());
+  let lossBlocked=false;try{await db.replaceLocalFromPrincipalBackup(payload,password,{confirmed:true,expectedLocal:old})}catch(error){lossBlocked=String(error.message).includes('histórico local ausente')}
+  const lossUnchanged=db.sameLocalSnapshot(old,await db.exportRawDatabase());
+  for(const name of STORE_NAMES)for(const row of old.stores[name]||[]){
+   const value=await cryptoApi.decryptJson(runtime.key,row.encrypted,name+':'+row.id);
+   payload.stores[name].push({...row,encrypted:await cryptoApi.encryptJson(key,value,name+':'+row.id)});
+  }
   const result=await db.replaceLocalFromPrincipalBackup(payload,password,{confirmed:true,expectedLocal:old});
   const archive=await db.latestPrincipalReplacementArchive(),active=await db.exportRawDatabase();
-  return {denied,unchanged,archived:db.sameLocalSnapshot(old,archive),equivalent:db.sameLocalSnapshot(payload,active),patients:result.counts.patients};
+  return {denied,unchanged,lossBlocked,lossUnchanged,archived:db.sameLocalSnapshot(old,archive),equivalent:db.sameLocalSnapshot(payload,active),patients:result.counts.patients};
  })()`);
- assert.deepEqual(replacement,{denied:true,unchanged:true,archived:true,equivalent:true,patients:1});
+ assert.deepEqual(replacement,{denied:true,unchanged:true,lossBlocked:true,lossUnchanged:true,archived:true,equivalent:true,patients:2});
  console.log('PRINCIPAL_REPLICA_RESTORE_PASS');
  console.log('CLINICAL_SETTINGS_V408_BROWSER_PASS: canonical modules, audit, missing permission, Gmail fixture recovery, idempotence, backup');
 }finally{socket?.close();chrome.kill();await sleep(500);await fs.rm(profile,{recursive:true,force:true}).catch(()=>{});}

@@ -128,3 +128,23 @@ test('editor exibe plano vigente e proposta, preserva versões e rejeita ediçã
  mod.openEditor();f.data.notes.push({...notes[1],id:'version-other-device',createdAt:'2099-01-04T00:00:00Z'});
  await assert.rejects(()=>mod.save(),/mudou/);assert.equal(f.writes,1);
 });
+
+test('substituição de réplica protege registros, presenças, pagamentos e planos, mesmo com outra chave',async()=>{
+ const storeNames=['patients','records','appointments','payments','notes','settings'];
+ const a=await crypt.deriveKey('synthetic-source',crypt.randomBytes(16),1000);
+ const b=await crypt.deriveKey('synthetic-target',crypt.randomBytes(16),1000);
+ const values={patients:{id:'p',name:'Pessoa Fictícia'},records:{id:'r',patientId:'p',text:'Texto fictício',status:'Finalizado'},appointments:{id:'s',patientId:'p',attendanceStatus:'Presente'},payments:{id:'f',patientId:'p',status:'Pago'},notes:{id:'n',patientId:'p',text:'Plano fictício'},settings:{id:'archive',kind:'clinical-owner-archive-v1'}};
+ const snapshot=async key=>({stores:Object.fromEntries(await Promise.all(storeNames.map(async n=>[n,[{id:values[n].id,encrypted:await crypt.encryptJson(key,values[n],n+':'+values[n].id)}]])))});
+ const prev=await snapshot(a), next=await snapshot(b);
+ const db=source('database.js');
+ const fn=db.slice(db.indexOf('export async function assertPrincipalPreservesHistory'),db.indexOf('export async function replaceLocalFromPrincipalBackup'));
+ const stable=db.slice(db.indexOf('function stable(value)'),db.indexOf('export async function vaultExists'));
+ const mod=await testModule('const STORE_NAMES=fixture.storeNames;const {decryptJson}=fixture.crypt;const isClinicalArchive=v=>v?.kind==="clinical-owner-archive-v1";'+stable+fn,{storeNames,crypt});
+ await mod.assertPrincipalPreservesHistory(prev,next,a,b);
+ for(const store of storeNames){
+  const missing=structuredClone(next);missing.stores[store]=[];
+  await assert.rejects(()=>mod.assertPrincipalPreservesHistory(prev,missing,a,b),/ausente/);
+  const divergent=structuredClone(next);divergent.stores[store][0].encrypted=await crypt.encryptJson(b,{...values[store],changed:true},store+':'+values[store].id);
+  await assert.rejects(()=>mod.assertPrincipalPreservesHistory(prev,divergent,a,b),/divergente/);
+ }
+});
