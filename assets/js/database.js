@@ -413,6 +413,20 @@ async function archiveBeforePrincipalReplacement(snapshot){
   return id;
  }finally{archive.close()}
 }
+export async function assertPrincipalPreservesHistory(prior,incoming,currentKey,sourceKey){
+ for(const name of STORE_NAMES){
+  const next=new Map((incoming.stores[name]||[]).map(row=>[row.id,row]));
+  for(const row of prior.stores[name]||[]){
+   const before=await decryptJson(currentKey,row.encrypted,name+':'+row.id);
+   if(before?.id!==row.id)throw Error('Identidade cifrada local inconsistente.');
+   if(name==='settings'&&!isClinicalArchive(before))continue;
+   const candidate=next.get(row.id);
+   if(!candidate)throw Error('Substituição bloqueada: histórico local ausente na origem. Use conciliação segura.');
+   const after=await decryptJson(sourceKey,candidate.encrypted,name+':'+row.id);
+   if(stable(before)!==stable(after))throw Error('Substituição bloqueada: histórico local divergente. Use conciliação segura.');
+  }
+ }
+}
 export async function replaceLocalFromPrincipalBackup(payload,password,{confirmed=false,expectedLocal=null}={}){
  if(!confirmed||!runtime.key||runtime.locked||!runtime.dataReady||!expectedLocal)throw Error('Confirmação e cofre desbloqueado obrigatórios.');
  const currentKey=runtime.key,meta=payload?.meta?.vault;
@@ -432,6 +446,11 @@ export async function replaceLocalFromPrincipalBackup(payload,password,{confirme
  }
  const prior=await exportRawDatabase();
  if(!sameLocalSnapshot(expectedLocal,prior)||runtime.key!==currentKey||runtime.locked)throw Error('A base local mudou durante a validação. Repita a operação.');
+ // A replica replacement must never hide existing clinical history. Compare
+ // decrypted values, not ciphertext (the source vault may use another key).
+ // Independent device preferences may differ; retained archive authorizations may not.
+ await assertPrincipalPreservesHistory(prior,payload,currentKey,sourceKey);
+ if(runtime.key!==currentKey||runtime.locked)throw Error('Sessão local mudou durante a conferência de histórico.');
  const archiveId=await archiveBeforePrincipalReplacement(prior);
  if(runtime.key!==currentKey||runtime.locked)throw Error('Sessão local mudou; substituição cancelada.');
  const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);
@@ -456,13 +475,34 @@ export async function dumpDecrypted(key){const out={};for(const name of STORE_NA
 export async function deleteDatabase(){const counts=await rawStoreCounts();if(['records','appointments','payments','patients'].some(n=>counts[n]))throw Error('Exclusão do banco bloqueada: existem dados clínicos ou financeiros.');const db=await openDatabase();try{db.close()}catch{}dbPromise=null;return new Promise((resolve,reject)=>{const req=indexedDB.deleteDatabase(DB_NAME);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);req.onblocked=()=>reject(new Error('Feche outras abas antes de excluir os dados locais.'))})}
 
 // Deliberate logical archive only. Original clinical evidence is never removed.
-export async function authorizeClinicalArchive(store,id,password,reason){
+// A one-use challenge binds the password prompt to the original encrypted row.
+let archiveChallenge=null;
+export function cancelClinicalArchive(token){
+ if(!token||archiveChallenge?.token===token)archiveChallenge=null;
+}
+export async function beginClinicalArchive(store,id){
+ cancelClinicalArchive();
  assertMutationAllowed();
  if(!['records','appointments'].includes(store)||!id||runtime.locked||!runtime.key||!runtime.dataReady)throw Error('Cofre ou registro indisponível.');
+ const token=crypto.randomUUID();archiveChallenge={token};
+ const key=runtime.key,vault=await getMeta('vault'),original=await rawRecord(store,id);
+ if(archiveChallenge?.token!==token||!vault||!original||runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Cofre ou registro indisponível.');
+ const target=await decryptJson(key,original.encrypted,store+':'+id);
+ if(archiveChallenge?.token!==token||target.id!==id||runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Identidade clínica ou sessão de acesso mudou.');
+ const expiresAt=Date.now()+120000;
+ archiveChallenge={token,expiresAt,store,id,key,vault,original};
+ return {token,expiresAt,date:target.date||'',time:target.time||''};
+}
+export async function authorizeClinicalArchive(store,id,password,reason,token){
+ const request=archiveChallenge;
+ cancelClinicalArchive();
+ assertMutationAllowed();
+ if(!request?.original||!token||token!==request.token||store!==request.store||id!==request.id||Date.now()>=request.expiresAt)throw Error('Autorização vencida ou inválida. Reabra o pedido de arquivamento.');
+ if(runtime.locked||runtime.key!==request.key||!runtime.dataReady)throw Error('Cofre ou registro indisponível.');
  const explanation=String(reason||'').trim();if(explanation.length<10||explanation.length>1000)throw Error('Informe justificativa entre 10 e 1000 caracteres.');
  if(typeof password!=='string'||!password)throw Error('Confirme a senha do cofre.');
- const key=runtime.key,vault=await getMeta('vault'),original=await rawRecord(store,id);
- if(!vault||!original)throw Error('Cofre ou registro não localizado.');
+ const {key,vault,original}=request;
+ if(stable(await getMeta('vault'))!==stable(vault)||stable(await rawRecord(store,id))!==stable(original))throw Error('Registro mudou desde a abertura do pedido. Reabra a autorização.');
  const candidate=await deriveKey(password,b64ToBytes(vault.salt),vault.iterations||310000);
  try{if(!await verifyKey(candidate,vault.verifier))throw Error()}catch{throw Error('Senha incorreta. Nenhum registro foi alterado.')}
  if(runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Sessão de autenticação mudou.');
@@ -471,10 +511,10 @@ export async function authorizeClinicalArchive(store,id,password,reason){
  const at=new Date().toISOString(),eventId='clinical_archive_'+crypto.randomUUID();
  const value={id:eventId,kind:'clinical-owner-archive-v1',targetStore:store,targetId:id,patientId:target.patientId||'',targetDate:target.date||'',targetTime:target.time||'',reason:explanation,authorizedAt:at,createdAt:at,updatedAt:at,retention:'original-retained'};
  const encrypted=await encryptJson(key,value,'settings:'+eventId);
- assertMutationAllowed();if(runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Cofre bloqueado antes da gravação.');
+ assertMutationAllowed();if(Date.now()>=request.expiresAt||runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Autorização vencida ou cofre bloqueado antes da gravação.');
  const db=await openDatabase(),tx=db.transaction(['meta',store,'settings'],'readwrite'),done=txDone(tx);
  const savedVault=(await requestAsPromise(tx.objectStore('meta').get('vault')))?.value,prior=await requestAsPromise(tx.objectStore(store).get(id));
- if(stable(savedVault)!==stable(vault)||stable(prior)!==stable(original)){tx.abort();await done.catch(()=>{});throw Error('Registro mudou durante a autorização. Nenhuma alteração realizada.')}
+ if(Date.now()>=request.expiresAt||runtime.locked||runtime.key!==key||stable(savedVault)!==stable(vault)||stable(prior)!==stable(original)){tx.abort();await done.catch(()=>{});throw Error('Registro mudou durante a autorização. Nenhuma alteração realizada.')}
  tx.objectStore('settings').add({id:eventId,patientId:value.patientId,updatedAt:at,encrypted,protectedDurable:true});await done;
  const check=await getDecryptedById('settings',eventId,key);
  if(stable(check)!==stable(value))throw Error('Falha de conferência do arquivamento.');
