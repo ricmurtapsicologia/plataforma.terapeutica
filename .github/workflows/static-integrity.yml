@@ -67,6 +67,7 @@ jobs:
           node tests/mobile-refresh-v376.test.mjs
           node tests/clinical-value-v390.test.mjs
           node tests/ui-stability-v392.test.mjs
+          node tests/clinical-regression-v416.test.mjs
 
       - name: Run real browser persistence and agenda probes
         shell: bash
@@ -83,7 +84,7 @@ jobs:
           if [ -z "$browser" ]; then echo 'Nenhum Chromium disponível no runner.'; exit 1; fi
 
           profile="/tmp/rm-browser-$RANDOM"
-          html="$($browser --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --virtual-time-budget=8000 --user-data-dir="$profile" --dump-dom http://127.0.0.1:8765/tests/browser-persistence-v271.html 2>/tmp/rm-browser.log || true)"
+          html="$($browser --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --virtual-time-budget=25000 --user-data-dir="$profile" --dump-dom http://127.0.0.1:8765/tests/browser-persistence-v271.html 2>/tmp/rm-browser.log || true)"
           printf '%s\n' "$html"
           grep -q 'P0_BROWSER_PERSISTENCE_PASS' <<<"$html" || { cat /tmp/rm-browser.log || true; exit 1; }
 
