@@ -148,3 +148,29 @@ test('substituição de réplica protege registros, presenças, pagamentos e pla
   await assert.rejects(()=>mod.assertPrincipalPreservesHistory(prev,divergent,a,b),/divergente/);
  }
 });
+
+test('recuperação privada exige recibo Gemini e vínculo único, nunca finaliza nem sobrescreve',async()=>{
+ const patient={id:'p',name:'Pessoa Exemplo',code:'FIX-A'};
+ const appt={id:'appt',patientId:'p',date:'2099-01-01',time:'10:00',status:'Realizada',attendanceStatus:'Presente',gemini:{fileId:'fixture_file'}};
+ const spec={date:appt.date,time:appt.time,sourceFileId:'fixture_file',text:'Texto clínico sintético de origem verificada',status:'Finalizado'};
+ const patch={schema:'rm-clinical-reconciliation-patch-v1',patients:[{names:[patient.name],code:patient.code,records:[spec]}]};
+ const f={data:{patients:[patient],appointments:[appt],records:[]},runtime:{key:{}},writes:0,receipt:null};
+ const mod=await testModule(`
+ const {data,runtime}=fixture,normalizeIdentity=v=>String(v).toLowerCase().trim();
+ const isValidatedRecord=r=>r?.status==='Finalizado';
+ const selectPrivateRecoveryAppointment=(pid,spec,appointments)=>appointments.find(a=>a.patientId===pid&&a.date===spec.date&&a.gemini.fileId===spec.sourceFileId);
+ const selectPrivateRecoveryRecord=(pid,spec,appt,records)=>({record:records.find(r=>r.patientId===pid&&r.appointmentId===appt.id)});
+ const nowISO=()=> '2099-01-02T00:00:00Z';
+ const getDecryptedById=async(store,id)=>store==='settings'?fixture.receipt:fixture.data.records.find(r=>r.id===id)||fixture.saved||null;
+ const bulkPutEncryptedAtomic=async b=>{fixture.writes++;fixture.saved=b[0].values[0]};
+ const document={dispatchEvent(){},addEventListener(){}},window={},globalThis=fixture;
+ `+imports('clinical-private-record-import-v353.js')+'\nexport {applyPatch};',f);
+ const file={id:'private_fixture'};
+ assert.equal((await mod.applyPatch(patch,file)).missingSession,1);assert.equal(f.writes,0);
+ f.receipt={kind:'gemini-mail-receipt-v1',fileId:'fixture_file',messageId:'fixture_message'};
+ f.data.patients.push({...patient,id:'other'});
+ assert.equal((await mod.applyPatch(patch,file)).missingPatient,1);assert.equal(f.writes,0);
+ f.data.patients.pop();
+ assert.equal((await mod.applyPatch(patch,file)).imported,1);assert.equal(f.saved.status,'Rascunho');assert.equal(f.saved.requiresReview,true);assert.equal(f.saved.source.messageId,'fixture_message');
+ assert.equal((await mod.applyPatch(patch,file)).skippedFinal,1);assert.equal(f.writes,1);
+});

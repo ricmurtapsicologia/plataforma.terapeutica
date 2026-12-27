@@ -101,7 +101,7 @@ async function gfetch(url,token){
 }
 async function latestPatch(token){
   const url=new URL('https://www.googleapis.com/drive/v3/files');
-  url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and name contains '${PATCH_PREFIX}'`);
+  url.searchParams.set('q',`mimeType='application/vnd.google-apps.document' and trashed=false and 'me' in owners and name contains '${PATCH_PREFIX}'`);
   url.searchParams.set('orderBy','modifiedTime desc');
   url.searchParams.set('pageSize','10');
   url.searchParams.set('fields','files(id,name,modifiedTime)');
