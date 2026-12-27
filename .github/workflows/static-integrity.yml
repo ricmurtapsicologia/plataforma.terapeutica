@@ -68,6 +68,7 @@ jobs:
           node tests/clinical-value-v390.test.mjs
           node tests/ui-stability-v392.test.mjs
           node tests/clinical-regression-v416.test.mjs
+          node --test tests/blueprint-v21.test.mjs
 
       - name: Run real browser persistence and agenda probes
         shell: bash

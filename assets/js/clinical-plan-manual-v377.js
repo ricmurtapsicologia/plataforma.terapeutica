@@ -27,10 +27,10 @@ function render(){
   section.className='card mb-16';
   section.innerHTML=`<div class="card-title"><div><div class="eyebrow">Plano individualizado · cofre clínico</div><h3 class="mb-0">Revisão clínica do plano</h3></div><button type="button" class="btn secondary" data-clinical-plan-edit-v377="1">${latest?'Nova versão':'Inserir plano'}</button></div>
   <p class="small muted mt-12">Versões individuais são criptografadas e preservadas. O plano assistido e os objetivos estruturados abaixo não são sobrescritos por esta revisão.</p>
-  ${approved?`<h4 class="mt-12">Plano vigente</h4>${preview(approved)}`:'<p class="small muted mt-12">Nenhuma revisão individualizada validada. O plano assistido existente continua disponível abaixo.</p>'}
-  ${latest&&latest.id!==approved?.id?`<details class="mt-16" open><summary>${approved?'Proposta em revisão · plano vigente preservado':'Proposta em revisão'}</summary>${preview(latest)}</details>`:
+  <div class="bp-plan-compare"><article>${approved?`<h4 class="mt-12">Plano vigente</h4>${preview(approved)}`:'<p class="small muted mt-12">Nenhuma revisão individualizada validada. O plano assistido existente continua disponível abaixo.</p>'}
+  </article><article>${latest&&latest.id!==approved?.id?`<details class="mt-16" open><summary>${approved?'Proposta em revisão · plano vigente preservado':'Proposta em revisão'}</summary>${preview(latest)}</details>`:
     !latest?'<p class="small muted mt-12">Use “Inserir plano” após conferir o paciente e as fontes.</p>':''}
-  ${versions.some(v=>v.id!==latest?.id&&v.id!==approved?.id)?`<details class="mt-16"><summary>Histórico de versões (${versions.length})</summary><ul>${versions.filter(v=>v.id!==latest?.id&&v.id!==approved?.id).map(v=>`<li><details><summary>Versão ${Number(v.versionNumber)||'—'} · ${esc(v.status||'Rascunho')} · ${esc(formatDate(v.createdAt))}</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(v.text||'')}</div></details></li>`).join('')}</ul></details>`:''}`;
+  </article></div>${versions.some(v=>v.id!==latest?.id&&v.id!==approved?.id)?`<details class="mt-16"><summary>Histórico de versões (${versions.length})</summary><ul>${versions.filter(v=>v.id!==latest?.id&&v.id!==approved?.id).map(v=>`<li><details><summary>Versão ${Number(v.versionNumber)||'—'} · ${esc(v.status||'Rascunho')} · ${esc(formatDate(v.createdAt))}</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(v.text||'')}</div></details></li>`).join('')}</ul></details>`:''}`;
   host.prepend(section);
 }
 

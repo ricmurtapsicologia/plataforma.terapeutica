@@ -73,5 +73,16 @@ try{
  })()`);
  assert.deepEqual(replacement,{denied:true,unchanged:true,lossBlocked:true,lossUnchanged:true,archived:true,equivalent:true,patients:2});
  console.log('PRINCIPAL_REPLICA_RESTORE_PASS');
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:800,deviceScaleFactor:1,mobile:false});
+ await ev('window.__rmNavigate("today");true');
+ await wait(()=>ev('Boolean(document.querySelector(".bp-hero"))'),'blueprint home');
+ assert.equal(await ev('getComputedStyle(document.querySelector(".bp-mobile-nav")).display'),'grid');
+ await click('.bp-mobile-nav [data-route="records"]');
+ await wait(()=>ev('document.querySelector("#main-content h1")?.textContent==="Prontuários"'),'record queue');
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+ assert.equal(await ev('getComputedStyle(document.querySelector(".bp-mobile-nav")).display'),'none');
+ await click('.sidebar [data-route="today"]');
+ await wait(()=>ev('Boolean(document.querySelector(".bp-home-grid"))'),'desktop blueprint home');
+ console.log('BLUEPRINT_V21_BROWSER_PASS');
  console.log('CLINICAL_SETTINGS_V408_BROWSER_PASS: canonical modules, audit, missing permission, Gmail fixture recovery, idempotence, backup');
 }finally{socket?.close();chrome.kill();await sleep(500);await fs.rm(profile,{recursive:true,force:true}).catch(()=>{});}
