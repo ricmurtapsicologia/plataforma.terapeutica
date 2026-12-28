@@ -76,7 +76,7 @@ function showManage(id){
     <section class="agenda-action-section agenda-danger-zone"><div class="section-label">Área destrutiva</div><div class="flex gap-8 wrap">
       ${(data.settings||[]).some(x=>x.kind==='clinical-owner-archive-v1'&&x.targetStore==='appointments'&&x.targetId===a.id)?'<span class="badge">Arquivamento autorizado · histórico preservado</span>':`<button class="btn danger" type="button" data-action="clinical-archive-request-v407" data-store="appointments" data-id="${esc(a.id)}">Arquivar sessão com senha</button>`}
       <button class="btn danger" type="button" data-action="agenda-delete-request-v330" data-id="${esc(a.id)}">Excluir sessão com senha</button>
-    </div><p class="small muted">Somente sessões sem histórico consolidado, prontuário ou pagamento vinculado podem ser removidas.</p></section>`,
+    </div><p class="small muted">Sessões sem presença confirmada, pagamento efetivo ou conteúdo clínico podem ser removidas; marcadores vazios não bloqueiam.</p></section>`,
     `<button class="btn secondary" type="button" data-action="close-modal">Fechar</button>`,true);
 }
 
@@ -180,7 +180,7 @@ async function requestDelete(id){
  try{
   deleteObserver?.disconnect();cancelOwnerSessionDelete();
   const request=await beginOwnerSessionDelete(id);
-  modal('Excluir sessão definitivamente',`<div class="notice danger">A sessão elegível será removida e a exclusão propagada pela sincronização. Prontuários e pagamentos nunca são excluídos nesta operação.</div><p>${esc(fmtDate(request.date))} · ${esc(request.time)}</p><div class="field"><label for="agenda-delete-password">Senha do cofre</label><input id="agenda-delete-password" type="password" class="input" autocomplete="current-password"></div>`,
+  modal('Excluir sessão definitivamente',`<div class="notice danger">A sessão elegível será removida e a exclusão propagada pela sincronização. Prontuários com conteúdo e pagamentos efetivos nunca são excluídos. Apenas marcadores vazios identificados podem ser removidos junto à sessão.</div><p>${esc(fmtDate(request.date))} · ${esc(request.time)}</p><p class="small">Marcadores vazios identificados: ${request.emptyRecords} clínico(s), ${request.emptyPayments} financeiro(s) sem valor.</p><div class="field"><label for="agenda-delete-password">Senha do cofre</label><input id="agenda-delete-password" type="password" class="input" autocomplete="current-password"></div>`,
     `<button class="btn secondary" type="button" data-action="close-modal">Cancelar</button><button class="btn danger" type="button" data-action="agenda-delete-confirm-v330" data-id="${esc(id)}" data-token="${esc(request.token)}">Excluir definitivamente</button>`,true);
   const root=document.getElementById('modal-root'),button=root?.querySelector('[data-action="agenda-delete-confirm-v330"]');
   if(!button){cancelOwnerSessionDelete(request.token);throw Error('Pedido indisponível.');}
@@ -194,6 +194,7 @@ async function confirmDelete(id,element){
  try{
   const event=await authorizeOwnerSessionDelete(id,password,element.dataset.token);password='';
   const list=data.appointments||(data.appointments=[]),index=list.findIndex(x=>x?.id===id);if(index>=0)list.splice(index,1);
+  for(const a of event.retiredArtifacts||[]){const rows=data[a.store]||[],i=rows.findIndex(x=>x?.id===a.id);if(i>=0)rows.splice(i,1);}
   if(!data.settings.some(x=>x.id===event.id))data.settings.push(event);
   diagnostics.lastPersistedAt=new Date().toISOString();closeModal();window.__rmRender?.();toast('Sessão excluída e conferida. Sincronização pendente até confirmação do Drive.','success');
  }catch(error){closeModal();throw error}finally{password='';deleteBusy=false;element.disabled=false;}

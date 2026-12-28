@@ -2,7 +2,7 @@ import {waitingForVault} from './secure-sync-v260.js';
 import {calendarSlotAllowed} from './weekly-schedule-v414.mjs';
 import {calendarCanMove} from './clinical-source-precedence-v401.mjs';
 import {data,runtime,uid,nowISO} from './state.js';
-import {bulkPutEncrypted} from './database.js';
+import {bulkPutEncrypted,getMeta} from './database.js';
 import {decryptJson} from './crypto.js';
 
 const TOKEN_STORAGE='rm.google.calendar.token.v1';
@@ -127,8 +127,11 @@ async function reconcileCalendarDates({force=false}={}){
   try{
     const events=await listCalendarEvents(token),changes=[];
     if(waitingForVault()||runtime.integrityBlocked||runtime.locked||!runtime.dataReady||!runtime.key)return{created:0,linked:0,rescheduled:0};
+    const ownerDeleted=arr(await getMeta('syncTombstones')).filter(t=>t.storeName==='appointments'&&t.permanent===true&&t.ownerSessionDelete===true);
+    const deletedIds=new Set(ownerDeleted.map(t=>t.id)),deletedEvents=new Set(ownerDeleted.map(t=>t.ownerCalendarEventId).filter(Boolean));
     let created=0,linked=0,rescheduled=0;
     for(const event of events){
+      if(deletedIds.has(String(event?.extendedProperties?.private?.rmAppointmentId||''))||deletedEvents.has(String(event?.id||'')))continue;
       const patient=uniquePatient(eventPatientToken(event)),parts=localParts(event);
       if(!patient||!parts||!event?.id)continue;
 
