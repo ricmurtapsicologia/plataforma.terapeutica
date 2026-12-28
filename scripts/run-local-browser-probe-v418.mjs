@@ -27,7 +27,7 @@ async function run([file,expected,width,height,verifyDelete,verifyRetirement]){
   const port=await until(async()=>{
    if(launchError)throw launchError;if(child.exitCode!==null)throw Error('Chromium encerrou antes do CDP.');
    try{const x=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];return /^\d+$/.test(x)?x:null}catch{return null}
-  },12000,'porta local Chromium');
+  },30000,'porta local Chromium');
   const page=await until(async()=>{
    const r=await fetch('http://127.0.0.1:'+port+'/json/list').catch(()=>null);
    return r?.ok?(await r.json()).find(x=>x.type==='page'&&x.webSocketDebuggerUrl):null;

@@ -4,7 +4,7 @@ if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))throw Error('S
 import * as db from '../assets/js/database.js';
 import {data,runtime,STORE_NAMES,todayISO} from '../assets/js/state.js';
 import {mergeSnapshots} from '../assets/js/sync-merge-v260.mjs';
-import {encryptJson} from '../assets/js/crypto.js';
+import {encryptJson,decryptJson} from '../assets/js/crypto.js';
 import {calendarRetirementAllows,ruleFor} from '../assets/js/weekly-schedule-v414.mjs';
 const password='SYNTHETIC-V421-TEST',result=document.getElementById('result');let count=0;
 const assert=(bool,msg)=>{if(!bool)throw Error(msg);count++};
@@ -55,6 +55,13 @@ try{
  await rejects(()=>db.authorizeOwnerScheduleRetirement(p.id,password,ticket.token),/Autorização/);
  await rejects(()=>db.putEncrypted('appointments',session('calendar-replay',p.id,future,{calendarEventId:'synthetic-calendar-old'}),key),/excluído definitivamente/);
  const verified=await db.reconcileValidatedSnapshots(after,before,key),merged=mergeSnapshots(verified.local,verified.remote,STORE_NAMES);
+ const mergedPatient=merged.stores.patients.find(r=>r.id===p.id);
+ assert((await decryptJson(key,mergedPatient.encrypted,'patients:'+p.id)).status==='Inativo','older active replica reopened patient');
+ const staleEdit=structuredClone(before),stalePatient=staleEdit.stores.patients.find(r=>r.id===p.id),staleStamp=new Date(Date.parse(ret.event.authorizedAt)+1000).toISOString();
+ Object.assign(stalePatient,{updatedAt:staleStamp,encrypted:await encryptJson(key,{...p,name:'Edição fictícia offline',updatedAt:staleStamp},'patients:'+p.id)});
+ await rejects(()=>db.reconcileValidatedSnapshots(after,staleEdit,key),/sem reativação posterior/);
+ await rejects(()=>db.putEncrypted('patients',{...ret.patient,status:'Aguardando retorno'},key),/Use Reativar paciente/);
+ await rejects(()=>db.putEncrypted('patients',{...ret.patient,status:'Ativo'},key),/Use Reativar paciente/);
  assert(!merged.stores.appointments.some(r=>['future-clear','future-marker'].includes(r.id)),'old replica resurrected a slot');
  const unreviewed=structuredClone(before);unreviewed.stores.appointments.push({id:'unknown-offline',patientId:p.id,encrypted:await encryptJson(key,session('unknown-offline',p.id,'2099-01-15'),'appointments:unknown-offline')});
  await rejects(()=>db.reconcileValidatedSnapshots(after,unreviewed,key),/sessão não revisada/);
@@ -73,6 +80,8 @@ try{
  const pBefore=await db.getDecryptedById('patients',p.id,key),at=new Date(Date.now()+1000).toISOString();
  await db.putEncrypted('patients',{...pBefore,status:'Ativo',inactiveAt:'',reactivatedAt:at,updatedAt:at},key);
  const reopened=await db.getDecryptedById('patients',p.id,key);
+ const freshReopened=await db.exportRawDatabase(),reactivationPair=await db.reconcileValidatedSnapshots(freshReopened,after,key),reactivationMerge=mergeSnapshots(reactivationPair.local,reactivationPair.remote,STORE_NAMES),activeRow=reactivationMerge.stores.patients.find(r=>r.id===p.id);
+ assert((await decryptJson(key,activeRow.encrypted,'patients:'+p.id)).status==='Ativo','legitimate reactivation blocked or lost on merge');
  const local={patients:[reopened],settings:await db.getAllDecrypted('settings',key)};
  assert(!ruleFor(local,p.id),'reactivation restored previous fixed rule');
  assert(!calendarRetirementAllows(local,reopened,{date:future,time:'10:00'},{recurringEventId:'old-series',created:'2000-01-01T00:00:00Z'},null),'old recurring Calendar event resurrected');

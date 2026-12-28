@@ -199,7 +199,7 @@ async function protectValidatedWrite(store,value,key){
   const raw=await rawRecord(store,value.id);
   if(raw){const before=await decryptJson(key,raw.encrypted,store+':'+value.id);
    if(before.status!=='Inativo'&&value.status==='Inativo')throw Error('Use Inativar paciente na ficha para conferir a agenda e confirmar com a senha local.');
-   if(before.status==='Inativo'&&value.status==='Ativo'&&(!value.reactivatedAt||value.reactivatedAt===before.reactivatedAt))throw Error('Use Reativar paciente na ficha.');
+   if(before.status==='Inativo'&&!['Inativo','Encerrado','Arquivado'].includes(value.status)&&(value.status!=='Ativo'||!value.reactivatedAt||value.reactivatedAt===before.reactivatedAt))throw Error('Use Reativar paciente na ficha.');
   }
   return raw;
  }
@@ -852,7 +852,7 @@ async function assertScheduleRetirementSafe(local,remote,key){
  const events=new Map();
  for(const row of auditRows){
   const event=await decryptJson(key,row.encrypted,'settings:'+row.id);
-  if(event.id!==row.id||event.kind!=='clinical-owner-schedule-retirement-v1'||!event.patientId||!validCivilDate(event.cutoff)||!event.authorizedAt||!Array.isArray(event.deletedSessionIds)||!Array.isArray(event.preservedSessionIds))throw Error('Auditoria da inativação inválida.');
+  if(event.id!==row.id||event.kind!=='clinical-owner-schedule-retirement-v1'||!event.patientId||!validCivilDate(event.cutoff)||!Number.isFinite(Date.parse(event.authorizedAt||''))||!Array.isArray(event.deletedSessionIds)||!Array.isArray(event.preservedSessionIds))throw Error('Auditoria da inativação inválida.');
   if(events.has(event.id)&&stable(events.get(event.id))!==stable(event))throw Error('Auditoria divergente da inativação.');
   events.set(event.id,event);
  }
@@ -878,8 +878,15 @@ async function assertScheduleRetirementSafe(local,remote,key){
   if(!latestByPatient.has(row.id))continue;
   const p=await decryptJson(key,row.encrypted,'patients:'+row.id);
   if(p.id!==row.id)throw Error('Identidade de cadastro inconsistente.');
+  const event=latestByPatient.get(p.id),effectiveAt=Date.parse(event.authorizedAt),clock=Date.parse(row.updatedAt||p.updatedAt||''),reactivation=Date.parse(p.reactivatedAt||'');
+  const isOpen=!['Inativo','Encerrado','Arquivado'].includes(p.status);
+  const legitimate=Number.isFinite(reactivation)&&reactivation>effectiveAt&&Number.isFinite(clock)&&reactivation<=clock&&(!p.updatedAt||Date.parse(p.updatedAt)>=reactivation);
+  // A later edit on an offline replica must not win last-write-wins and
+  // silently undo an authorized inactivation. A genuine later reactivation
+  // remains valid; older snapshots can still merge with the protected state.
+  if(isOpen&&(!Number.isFinite(clock)||clock>=effectiveAt)&&!legitimate)throw Error('Sincronização bloqueada: cadastro ativo divergente sem reativação posterior à inativação.');
   const prev=reactivated.get(p.id)||'';
-  if(p.status==='Ativo'&&p.reactivatedAt&&p.reactivatedAt>prev)reactivated.set(p.id,p.reactivatedAt);
+  if(isOpen&&legitimate&&p.reactivatedAt>prev)reactivated.set(p.id,p.reactivatedAt);
  }
  for(const snapshot of snapshots){
   const domain=await readSessionDomain(snapshot,key);
