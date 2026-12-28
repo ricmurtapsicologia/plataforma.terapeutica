@@ -144,11 +144,14 @@ async function reactivate(id){
   const button=document.querySelector(`[data-action="${CONFIRM}"]`);
   if(button){button.disabled=true;button.textContent='Verificando gravação…';}
   try{
-    const next={...p,status:'Ativo',inactiveAt:'',careEndedAt:'',careEndedRecordedAt:'',cancelOnInactivation:false,reactivatedAt:nowISO(),updatedAt:nowISO()};
-    await bulkPutEncryptedAtomic([{storeName:'patients',values:[next]}],runtime.key,{verify:true});
+    const at=nowISO(),retired=(data.settings||[]).some(x=>x.kind==='clinical-owner-schedule-retirement-v1'&&x.patientId===id);
+    const rules=retired?(data.settings||[]).filter(x=>x.kind==='weekly-slot'&&x.patientId===id&&x.active===true).map(x=>({...x,active:false,updatedAt:at})):[];
+    const next={...p,...(retired?{sessionRecurrence:'Avulso'}:{}),status:'Ativo',inactiveAt:'',careEndedAt:'',careEndedRecordedAt:'',cancelOnInactivation:false,reactivatedAt:at,updatedAt:at};
+    await bulkPutEncryptedAtomic([{storeName:'patients',values:[next]},...(rules.length?[{storeName:'settings',values:rules}]:[])],runtime.key,{verify:true});
     const index=data.patients.findIndex(item=>item?.id===id);
     if(index<0)throw new Error('Cadastro não encontrado na memória após gravação.');
     data.patients[index]=next;
+    for(const rule of rules){const i=data.settings.findIndex(x=>x.id===rule.id);if(i>=0)data.settings[i]=rule;}
     let audited=true;
     try{await addActivity('Paciente reativado',{entity:'patients',patientId:id,entityId:id,details:'Alteração manual de status Inativo para Ativo.'});}
     catch(error){audited=false;console.error('Falha ao registrar auditoria da reativação',error);}

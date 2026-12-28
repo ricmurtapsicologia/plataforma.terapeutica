@@ -1,5 +1,5 @@
 import {waitingForVault} from './secure-sync-v260.js';
-import {calendarSlotAllowed} from './weekly-schedule-v414.mjs';
+import {calendarSlotAllowed,calendarRetirementAllows} from './weekly-schedule-v414.mjs';
 import {calendarCanMove} from './clinical-source-precedence-v401.mjs';
 import {data,runtime,uid,nowISO} from './state.js';
 import {bulkPutEncrypted,getMeta} from './database.js';
@@ -140,6 +140,7 @@ async function reconcileCalendarDates({force=false}={}){
       // Resolve by either stable identifier before any date-based fallback so a
       // move performed from ChatGPT updates the same encrypted appointment.
       const stable=stableLinkedAppointment(event);
+      if(!calendarRetirementAllows(data,patient,parts,event,stable))continue;
       if(stable&&!calendarSlotAllowed(data,patient.id,parts,stable))continue;
       if(stable){
         if(stable.patientId!==patient.id||stable.status==='Cancelada'||stable.attendanceStatus==='Desmarcou')continue;
