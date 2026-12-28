@@ -21,7 +21,7 @@ assert.ok(controller.includes("const OWNER='agenda-controller-v330'"));
 assert.equal((controller.match(/document\.addEventListener\('click'/g)||[]).length,1,'agenda controller must register one click dispatcher');
 assert.ok(!controller.includes('stopImmediatePropagation'),'agenda controller must not coordinate through stopImmediatePropagation');
 assert.ok(controller.includes("putEncrypted('appointments'")&&controller.includes("getDecryptedById('appointments'"),'appointment changes must be persisted and verified');
-assert.ok(controller.includes("deleteRecord('appointments'"),'appointment deletion must use canonical tombstone-aware persistence');
+assert.ok(controller.includes("authorizeOwnerSessionDelete(id,password,element.dataset.token)")&&!controller.includes("deleteRecord('appointments'"),'appointment deletion must require password-bound canonical persistence');
 assert.ok(controller.includes('agenda-delete-request-v330')&&controller.includes('agenda-delete-confirm-v330'),'deletion must require an explicit confirmation step');
 assert.ok(controller.includes('prepareAppointment?.(a.id)'),'new payment must be explicitly linked to the appointment');
 assert.ok(!payments.includes("action==='appointment-manage'")&&!payments.includes("action==='appointment-payment-v240'"),'payment module must not own agenda appointment actions');

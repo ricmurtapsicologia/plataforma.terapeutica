@@ -94,6 +94,11 @@ jobs:
           printf '%s\n' "$agenda_html"
           grep -q 'AGENDA_V330_BROWSER_PASS' <<<"$agenda_html" || { cat /tmp/rm-agenda-browser.log || true; exit 1; }
 
+          delete_profile="/tmp/rm-delete-browser-$RANDOM"
+          delete_html="$($browser --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --virtual-time-budget=25000 --user-data-dir="$delete_profile" --dump-dom http://127.0.0.1:8765/tests/session-delete-v418-browser.html 2>/tmp/rm-delete-browser.log || true)"
+          printf '%s\n' "$delete_html"
+          grep -Eq '<pre id="result">SESSION_DELETE_V418_PASS [0-9]+</pre>' <<<"$delete_html" || { cat /tmp/rm-delete-browser.log || true; exit 1; }
+
       - name: Check local import targets
         shell: bash
         run: |
