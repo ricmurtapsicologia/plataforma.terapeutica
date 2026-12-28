@@ -57,6 +57,10 @@ try{
  const newLinked=structuredClone(before);newLinked.stores.records.push({id:'late-record',patientId:p.id,encrypted:await encryptJson(vault.key,{id:'late-record',patientId:p.id,appointmentId:'a-clear',date:'2099-01-10',text:'fictício'},'records:late-record')});
  await rejects(()=>db.reconcileValidatedSnapshots(after,newLinked,vault.key),/vinculad/);
  await rejects(()=>db.importRawDatabase(conflict,{expectedLocal:after}),/conflita/);
+ const staleOrigin=structuredClone(after);staleOrigin.stores.appointments.push(before.stores.appointments.find(x=>x.id==='a-clear'));
+ await rejects(()=>db.replaceLocalFromPrincipalBackup(staleOrigin,password,{confirmed:true,expectedLocal:after}),/origem ainda contém sessão excluída/);
+ const originWithoutMarker=structuredClone(after);originWithoutMarker.meta.syncTombstones=[];
+ await rejects(()=>db.replaceLocalFromPrincipalBackup(originWithoutMarker,password,{confirmed:true,expectedLocal:after}),/exclusão individual ausente/);
  await db.importRawDatabase(merged,{expectedLocal:after});
  assert(!await db.getDecryptedById('appointments','a-clear',vault.key),'import restored old row');
  data.appointments=await db.getAllDecrypted('appointments',vault.key);data.records=await db.getAllDecrypted('records',vault.key);data.payments=await db.getAllDecrypted('payments',vault.key);data.settings=await db.getAllDecrypted('settings',vault.key);

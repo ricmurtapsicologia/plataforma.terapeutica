@@ -452,7 +452,10 @@ export async function replaceLocalFromPrincipalBackup(payload,password,{confirme
  }
  const prior=await exportRawDatabase();
  if((prior.meta?.syncTombstones||[]).some(isOwnerSessionTomb)){const incoming=new Set((payload.meta?.syncTombstones||[]).filter(isOwnerSessionTomb).map(t=>t.id));if((prior.meta.syncTombstones||[]).filter(isOwnerSessionTomb).some(t=>!incoming.has(t.id)))throw Error('Substituição bloqueada: exclusão individual ausente na origem.');}
- if((payload.meta?.syncTombstones||[]).some(isOwnerSessionTomb))await assertOwnerDeletionSafe(payload,payload,sourceKey);
+ if((payload.meta?.syncTombstones||[]).some(isOwnerSessionTomb)){
+  const forbidden=new Set(payload.meta.syncTombstones.filter(isOwnerSessionTomb).map(t=>t.id));if((payload.stores.appointments||[]).some(r=>forbidden.has(r.id)))throw Error('Substituição bloqueada: a origem ainda contém sessão excluída.');
+  await assertOwnerDeletionSafe(payload,payload,sourceKey);
+ }
  if(!sameLocalSnapshot(expectedLocal,prior)||runtime.key!==currentKey||runtime.locked)throw Error('A base local mudou durante a validação. Repita a operação.');
  // A replica replacement must never hide existing clinical history. Compare
  // decrypted values, not ciphertext (the source vault may use another key).
