@@ -2,6 +2,7 @@ import {STORE_NAMES,SCHEMA_VERSION,runtime} from './state.js';
 import {durableMergeDecision} from './clinical-durability-policy-v404.mjs';
 import {isSubstantiveRecord,isPlaceholderRecord,isExplicitTestArtifact} from './clinical-documentation-policy-v374.mjs';
 import {evidenceRank} from './clinical-source-precedence-v401.mjs';
+import {protectedSession} from './weekly-schedule-v414.mjs';
 import {encryptJson,decryptJson,bytesToB64,b64ToBytes,randomBytes,deriveKey,makeVerifier,verifyKey} from './crypto.js';
 
 const DB_NAME='richelmy-plataforma-db-v2';
@@ -77,6 +78,7 @@ export async function getAllMeta(){const db=await openDatabase(),tx=db.transacti
 
 const tombKey=(store,id)=>store+':'+id;
 const permanentTomb=t=>t?.permanent===true;
+const isOwnerSessionTomb=t=>t?.storeName==='appointments'&&t?.permanent===true&&t?.ownerSessionDelete===true;
 function retainTombstones(list){return [...list.filter(permanentTomb),...list.filter(t=>!permanentTomb(t)).slice(-10000)]}
 async function readTombstonesIn(tx){const saved=await requestAsPromise(tx.objectStore('meta').get('syncTombstones'));return Array.isArray(saved?.value)?saved.value:[]}
 function writeTombstonesIn(tx,list){tx.objectStore('meta').put({key:'syncTombstones',value:retainTombstones(list)})}
@@ -101,7 +103,8 @@ async function recordTombstone(storeName,id){
 }
 async function assertNoPermanentWrites(tx,entries,done){
   const existing=await readTombstonesIn(tx),blocked=new Set(existing.filter(permanentTomb).map(t=>tombKey(t.storeName,t.id))),retiredPatients=new Set(existing.filter(t=>t.storeName==='patients'&&t.permanent&&t.retiredFixture).map(t=>t.id));
-  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id))||(RETIRED_LINK_STORES.has(e.storeName)&&e.value?.patientId&&retiredPatients.has(e.value.patientId)))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador sintético excluído definitivamente.')}
+  const deletedSessions=new Set(existing.filter(isOwnerSessionTomb).flatMap(t=>[t.id,t.ownerSessionKey].filter(Boolean)));
+  if(entries.some(e=>blocked.has(tombKey(e.storeName,e.id))||(RETIRED_LINK_STORES.has(e.storeName)&&e.value?.patientId&&retiredPatients.has(e.value.patientId))||([e.value?.appointmentId,e.value?.clinicalSessionId,e.value?.sessionId,...(Array.isArray(e.value?.appointmentIds)?e.value.appointmentIds:[])].some(id=>deletedSessions.has(id))))){tx.abort();await done.catch(()=>{});throw Error('Gravação recusada: identificador excluído definitivamente.')}
 }
 
 function validateWrite(storeName,value){
@@ -180,7 +183,7 @@ function validatedRecordUnchanged(before,after){
 }
 async function rawRecord(store,id){const db=await openDatabase(),tx=db.transaction(store,'readonly'),done=txDone(tx),row=await requestAsPromise(tx.objectStore(store).get(id));await done;return row||null}
 const DURABLE_STORES=new Set(['records','appointments','payments','settings']);
-const isClinicalArchive=v=>v?.kind==='clinical-owner-archive-v1';
+const isClinicalArchive=v=>['clinical-owner-archive-v1','clinical-owner-session-delete-v1'].includes(v?.kind);
 const present=v=>['Presente','Compareceu'].includes(v?.attendanceStatus);
 export function isDurableClinicalValue(store,value){
  if(!value)return false;
@@ -222,6 +225,7 @@ export async function annotateValidatedRecords(snapshot,key){
 }
 
 export async function reconcileValidatedSnapshots(local,remote,key){
+ await assertOwnerDeletionSafe(local,remote,key);
  const l=await annotateValidatedRecords(local,key),r=await annotateValidatedRecords(remote,key);
  const lm=new Map((l.stores.records||[]).map(x=>[x.id,x])),rm=new Map((r.stores.records||[]).map(x=>[x.id,x])),domainConflicts=[];
  for(const id of new Set([...lm.keys(),...rm.keys()])){
@@ -384,9 +388,11 @@ export async function exportRawDatabase(){const db=await openDatabase(),names=ST
 export function sameLocalSnapshot(a,b){const rows=(s,n)=>[...(s.stores?.[n]||[])].sort((x,y)=>String(x.id).localeCompare(String(y.id)));const tombs=s=>[...(s.meta?.syncTombstones||[])].sort((x,y)=>stable(x).localeCompare(stable(y)));return STORE_NAMES.every(n=>stable(rows(a,n))===stable(rows(b,n)))&&stable(a.meta?.vault||null)===stable(b.meta?.vault||null)&&stable(tombs(a))===stable(tombs(b))}
 export async function importRawDatabase(payload,{expectedLocal=null}={}){
   if(!['rm-local-backup','rmvault-indexed'].includes(payload?.format)||!payload.meta?.vault||!payload.stores)throw new Error('Backup incompatível.');
-  const current=await getMeta('vault');const localRaw=await exportRawDatabase();if(expectedLocal&&!sameLocalSnapshot(expectedLocal,localRaw))throw Error('Dados locais mudaram durante a sincronização; nova tentativa necessária.');if((localRaw.stores.records||[]).length){if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||stable(current.verifier)!==stable(payload.meta.vault.verifier))throw Error('Restauração bloqueada para preservar prontuários existentes.');const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);const incoming=new Map((payload.stores.records||[]).map(r=>[r.id,r]));for(const row of local.stores.records.filter(r=>r.protectedFinal)){const next=incoming.get(row.id);if(next){const before=await decryptJson(runtime.key,row.encrypted,'records:'+row.id),after=await decryptJson(runtime.key,next.encrypted,'records:'+row.id);if(!validatedRecordUnchanged(before,after)){if(validatedRecordUnchanged(after,before)||!isValidatedRecord(after))incoming.set(row.id,row);else throw Error('Conflito entre prontuários validados: restauração bloqueada.')}}else incoming.set(row.id,row)}payload={...payload,stores:{...payload.stores,records:[...incoming.values()]}};payload=await annotateValidatedRecords(payload,runtime.key);}
+  const current=await getMeta('vault');const localRaw=await exportRawDatabase();
+  if((localRaw.meta?.syncTombstones||[]).some(isOwnerSessionTomb)||(payload.meta?.syncTombstones||[]).some(isOwnerSessionTomb)){if(!runtime.key||current?.salt!==payload.meta.vault.salt||stable(current?.verifier)!==stable(payload.meta.vault.verifier))throw Error('Importação bloqueada: há exclusão individual protegida em outro cofre.');await assertOwnerDeletionSafe(localRaw,payload,runtime.key);}
+  if(expectedLocal&&!sameLocalSnapshot(expectedLocal,localRaw))throw Error('Dados locais mudaram durante a sincronização; nova tentativa necessária.');if((localRaw.stores.records||[]).length){if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||stable(current.verifier)!==stable(payload.meta.vault.verifier))throw Error('Restauração bloqueada para preservar prontuários existentes.');const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);const incoming=new Map((payload.stores.records||[]).map(r=>[r.id,r]));for(const row of local.stores.records.filter(r=>r.protectedFinal)){const next=incoming.get(row.id);if(next){const before=await decryptJson(runtime.key,row.encrypted,'records:'+row.id),after=await decryptJson(runtime.key,next.encrypted,'records:'+row.id);if(!validatedRecordUnchanged(before,after)){if(validatedRecordUnchanged(after,before)||!isValidatedRecord(after))incoming.set(row.id,row);else throw Error('Conflito entre prontuários validados: restauração bloqueada.')}}else incoming.set(row.id,row)}payload={...payload,stores:{...payload.stores,records:[...incoming.values()]}};payload=await annotateValidatedRecords(payload,runtime.key);}
   // Last line of defense: even a supposedly reconciled snapshot cannot discard or regress a durable local value.
-  if((localRaw.stores.records||[]).length||(localRaw.stores.appointments||[]).length||(localRaw.stores.payments||[]).length){
+  if((localRaw.stores.records||[]).length||(localRaw.stores.appointments||[]).length||(localRaw.stores.payments||[]).length||(localRaw.stores.settings||[]).some(r=>r.id?.startsWith('clinical_session_delete_'))){
    if(!runtime.key||!current?.salt||current.salt!==payload.meta.vault.salt||stable(current.verifier)!==stable(payload.meta.vault.verifier))throw Error('Importação bloqueada: base clínica ou financeira existente pertence a outro cofre.');
    const local=await annotateValidatedRecords(localRaw,runtime.key);payload=await annotateValidatedRecords(payload,runtime.key);
    for(const store of DURABLE_STORES){const nextRows=new Map((payload.stores[store]||[]).map(r=>[r.id,r]));for(const row of local.stores[store]||[]){if(!row.protectedDurable&&!row.protectedFinal)continue;const next=nextRows.get(row.id);if(!next)throw Error('Importação bloqueada: registro consolidado ausente na versão recebida.');if(stable(row.encrypted)===stable(next.encrypted))continue;
@@ -399,7 +405,7 @@ export async function importRawDatabase(payload,{expectedLocal=null}={}){
   }
   if(!expectedLocal){for(const name of ['records','payments','appointments']){const incomingRows=new Map((payload.stores[name]||[]).map(r=>[r.id,r]));for(const row of localRaw.stores[name]||[]){const next=incomingRows.get(row.id);if(!next||stable(next.encrypted)!==stable(row.encrypted))throw Error('Restauração direta contém divergência clínica ou financeira. Use conciliação segura para preservar os dados existentes.')}}}
   if(runtime.key&&current?.salt&&current.salt===payload.meta.vault.salt&&stable(current.verifier)===stable(payload.meta.vault.verifier)){const prior=await getMeta('syncTombstones');const combined={...payload,meta:{...payload.meta,syncTombstones:[...(payload.meta.syncTombstones||[]),...(Array.isArray(prior)?prior.filter(t=>t.permanent===true):[])]}};payload=(await sanitizeRetiredPatientSnapshot(await annotateValidatedRecords(combined,runtime.key),runtime.key)).snapshot;}
-  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&stable(currentVault.verifier)===stable(payload.meta.vault?.verifier);const currentRows=await Promise.all(names.filter(n=>n!=='meta').map(n=>requestAsPromise(tx.objectStore(n).getAll())));const checkedStores=Object.fromEntries(names.filter(n=>n!=='meta').map((n,i)=>[n,currentRows[i]]));if(!sameLocalSnapshot(localRaw,{stores:checkedStores,meta:{vault:currentVault,syncTombstones:currentTombs}})){tx.abort();await done.catch(()=>{});throw Error('Dados locais foram alterados durante a restauração; operação cancelada para preservar dados.')}const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const validatedIds=new Set([...DURABLE_STORES].flatMap(name=>(payload.stores[name]||[]).filter(row=>row.protectedFinal||row.protectedDurable).map(row=>tombKey(name,row.id))));const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()].filter(t=>!validatedIds.has(tombKey(t.storeName,t.id))));metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id))||row.protectedFinal||row.protectedDurable)store.put(row)}await done;
+  const db=await openDatabase(),names=['meta',...STORE_NAMES].filter(n=>n==='meta'||db.objectStoreNames.contains(n)),tx=db.transaction(names,'readwrite'),done=txDone(tx);const metaStore=tx.objectStore('meta'),currentVault=(await requestAsPromise(metaStore.get('vault')))?.value,currentTombs=await readTombstonesIn(tx),incoming=Array.isArray(payload.meta.syncTombstones)?payload.meta.syncTombstones:[],sameVault=currentVault?.salt&&currentVault.salt===payload.meta.vault?.salt&&stable(currentVault.verifier)===stable(payload.meta.vault?.verifier);const currentRows=await Promise.all(names.filter(n=>n!=='meta').map(n=>requestAsPromise(tx.objectStore(n).getAll())));const checkedStores=Object.fromEntries(names.filter(n=>n!=='meta').map((n,i)=>[n,currentRows[i]]));if(!sameLocalSnapshot(localRaw,{stores:checkedStores,meta:{vault:currentVault,syncTombstones:currentTombs}})){tx.abort();await done.catch(()=>{});throw Error('Dados locais foram alterados durante a restauração; operação cancelada para preservar dados.')}const permanent=new Map();for(const t of [...(sameVault?currentTombs:[]),...incoming])if(permanentTomb(t)){const k=tombKey(t.storeName,t.id),prior=permanent.get(k);if(!prior||(isOwnerSessionTomb(t)!==isOwnerSessionTomb(prior)?isOwnerSessionTomb(t):Boolean(t.retiredFixture)!==Boolean(prior.retiredFixture)?Boolean(t.retiredFixture):String(t.deletedAt)>String(prior.deletedAt)))permanent.set(k,t)}const validatedIds=new Set([...DURABLE_STORES].flatMap(name=>(payload.stores[name]||[]).filter(row=>row.protectedFinal||row.protectedDurable).map(row=>tombKey(name,row.id))));const tombs=retainTombstones([...incoming.filter(t=>!permanent.has(tombKey(t.storeName,t.id))),...permanent.values()].filter(t=>!validatedIds.has(tombKey(t.storeName,t.id))));metaStore.clear();for(const [key,value] of Object.entries({...payload.meta,syncTombstones:tombs}))metaStore.put({key,value});for(const name of STORE_NAMES){if(!db.objectStoreNames.contains(name))continue;const store=tx.objectStore(name);store.clear();for(const row of payload.stores[name]||[])if(!permanent.has(tombKey(name,row.id))||row.protectedFinal||row.protectedDurable)store.put(row)}await done;
 }
 // Owner-authorized device replacement. Keep the original encrypted snapshot in
 // a separate local database, never included in the remote synchronization.
@@ -445,6 +451,11 @@ export async function replaceLocalFromPrincipalBackup(payload,password,{confirme
   }counts[name]=ids.size;
  }
  const prior=await exportRawDatabase();
+ if((prior.meta?.syncTombstones||[]).some(isOwnerSessionTomb)){const incoming=new Set((payload.meta?.syncTombstones||[]).filter(isOwnerSessionTomb).map(t=>t.id));if((prior.meta.syncTombstones||[]).filter(isOwnerSessionTomb).some(t=>!incoming.has(t.id)))throw Error('Substituição bloqueada: exclusão individual ausente na origem.');}
+ if((payload.meta?.syncTombstones||[]).some(isOwnerSessionTomb)){
+  const forbidden=new Set(payload.meta.syncTombstones.filter(isOwnerSessionTomb).map(t=>t.id));if((payload.stores.appointments||[]).some(r=>forbidden.has(r.id)))throw Error('Substituição bloqueada: a origem ainda contém sessão excluída.');
+  await assertOwnerDeletionSafe(payload,payload,sourceKey);
+ }
  if(!sameLocalSnapshot(expectedLocal,prior)||runtime.key!==currentKey||runtime.locked)throw Error('A base local mudou durante a validação. Repita a operação.');
  // A replica replacement must never hide existing clinical history. Compare
  // decrypted values, not ciphertext (the source vault may use another key).
@@ -519,4 +530,106 @@ export async function authorizeClinicalArchive(store,id,password,reason,token){
  const check=await getDecryptedById('settings',eventId,key);
  if(stable(check)!==stable(value))throw Error('Falha de conferência do arquivamento.');
  notifyChange('settings',eventId,'clinical-owner-archive');return check;
+}
+
+
+// Individual physical deletion is deliberately separate from clinical archive.
+// Only an unlinked, non-consolidated appointment qualifies. Audit and permanent
+// tombstone commit in the same transaction as removal; no record/payment cascades.
+let ownerSessionDeleteChallenge=null;
+export function cancelOwnerSessionDelete(token){
+ if(!token||ownerSessionDeleteChallenge?.token===token)ownerSessionDeleteChallenge=null;
+}
+const SESSION_ATTACHMENT_STORES=['records','notes','payments','formulations','goals','tasks','materials','documents','consents','communications'];
+function exactSessionLink(value,session){
+ const ids=new Set([session.id,session.clinicalSessionId].filter(Boolean));
+ return Boolean(value&&([value.appointmentId,value.clinicalSessionId,value.sessionId,...(Array.isArray(value.appointmentIds)?value.appointmentIds:[])].some(id=>ids.has(id))));
+}
+async function readSessionDomain(snapshot,key){
+ const out={};
+ for(const store of ['appointments',...SESSION_ATTACHMENT_STORES]){
+  out[store]=await Promise.all((snapshot.stores?.[store]||[]).map(async row=>{
+   const value=await decryptJson(key,row.encrypted,store+':'+row.id);
+   if(value?.id!==row.id)throw Error('Identidade cifrada inconsistente; exclusão bloqueada.');
+   return value;
+  }));
+ }
+ return out;
+}
+function assertSessionUnlinked(domain,session){
+ // Exact links are disqualifying even if the patient label is inconsistent.
+ if((domain.appointments||[]).some(v=>v.id!==session.id&&v.clinicalSessionId&&[session.id,session.clinicalSessionId].includes(v.clinicalSessionId)))throw Error('Exclusão bloqueada: identidade de sessão compartilhada.');
+ if(SESSION_ATTACHMENT_STORES.some(store=>(domain[store]||[]).some(v=>exactSessionLink(v,session))))throw Error('Exclusão bloqueada: existem registros ou pagamentos vinculados.');
+ // Ambiguous same-day finance/records must be kept for review, not orphaned.
+ if(['records','notes','payments'].some(store=>(domain[store]||[]).some(v=>v.patientId===session.patientId&&v.date===session.date&&(!v.time||v.time===session.time||store==='payments'))))throw Error('Exclusão bloqueada: existe vínculo clínico ou financeiro possível.');
+ if(protectedSession(domain,session)||isDurableClinicalValue('appointments',session))throw Error('Exclusão bloqueada: sessão consolidada ou vinculada. O histórico deve ser preservado.');
+}
+async function assertOwnerDeletionSafe(local,remote,key){
+ const deleted=new Set([...(local.meta?.syncTombstones||[]),...(remote.meta?.syncTombstones||[])].filter(isOwnerSessionTomb).map(t=>t.id));
+ if(!deleted.size)return;
+ if(!key)throw Error('Conferência de exclusão individual exige cofre desbloqueado.');
+ // Validate the decrypted audit on both sides. A durable remote session or
+ // newly linked data is a conflict, never a license to resurrect or discard.
+ const events=new Map();
+ for(const snapshot of [local,remote])for(const row of snapshot.stores?.settings||[]){
+  if(!row.id?.startsWith('clinical_session_delete_'))continue;
+  const value=await decryptJson(key,row.encrypted,'settings:'+row.id);
+  if(value?.kind==='clinical-owner-session-delete-v1'&&value.id===row.id&&value.targetStore==='appointments'&&value.patientId&&value.targetDate&&value.targetTime&&deleted.has(value.targetId)){const previous=events.get(value.targetId);if(previous&&stable(previous)!==stable(value))throw Error('Auditoria divergente de exclusão individual.');events.set(value.targetId,value);}
+ }
+ for(const snapshot of [local,remote]){
+  const domain=await readSessionDomain(snapshot,key);
+  for(const id of deleted){
+   const event=events.get(id);
+   if(!event)throw Error('Sincronização bloqueada: auditoria da exclusão individual ausente.');
+   const row=(snapshot.stores?.appointments||[]).find(r=>r.id===id),value=domain.appointments.find(a=>a.id===id);
+   if(row?.protectedFinal||row?.protectedDurable)throw Error('Sincronização bloqueada: exclusão individual conflita com histórico consolidado.');
+   // Also catches a new record/payment when the original row is already absent.
+   const original={id,clinicalSessionId:event.clinicalSessionId||id,patientId:event.patientId,date:event.targetDate,time:event.targetTime};
+   assertSessionUnlinked(domain,original);if(value){if(value.patientId!==original.patientId||value.date!==original.date||value.time!==original.time)throw Error('Sincronização bloqueada: sessão excluída foi alterada em outro dispositivo.');assertSessionUnlinked(domain,value);}
+  }
+ }
+}
+export async function beginOwnerSessionDelete(id){
+ cancelOwnerSessionDelete();assertMutationAllowed();
+ if(!id||runtime.locked||!runtime.key||!runtime.dataReady)throw Error('Cofre ou sessão indisponível.');
+ const token=crypto.randomUUID(),key=runtime.key;ownerSessionDeleteChallenge={token};
+ const snapshot=await exportRawDatabase(),original=(snapshot.stores.appointments||[]).find(a=>a.id===id),vault=snapshot.meta.vault;
+ if(!original||!vault||ownerSessionDeleteChallenge?.token!==token||runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Cofre ou sessão indisponível.');
+ if(original.protectedDurable||original.protectedFinal)throw Error('Exclusão bloqueada: sessão consolidada.');
+ const target=await decryptJson(key,original.encrypted,'appointments:'+id);
+ if(target.id!==id||!target.patientId||!target.date||!target.time)throw Error('Identidade da sessão incompleta; exclusão bloqueada.');
+ assertSessionUnlinked(await readSessionDomain(snapshot,key),target);
+ if(ownerSessionDeleteChallenge?.token!==token||runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Sessão de acesso mudou.');
+ const expiresAt=Date.now()+120000;
+ ownerSessionDeleteChallenge={token,expiresAt,key,vault,original,id};
+ return{token,expiresAt,date:target.date,time:target.time};
+}
+export async function authorizeOwnerSessionDelete(id,password,token){
+ const request=ownerSessionDeleteChallenge;cancelOwnerSessionDelete();assertMutationAllowed();
+ if(!request?.original||!token||token!==request.token||id!==request.id||Date.now()>=request.expiresAt||runtime.locked||runtime.key!==request.key||!runtime.dataReady)throw Error('Autorização vencida ou inválida. Reabra a exclusão.');
+ if(typeof password!=='string'||!password)throw Error('Confirme a senha do cofre.');
+ const {key,vault,original}=request;
+ const candidate=await deriveKey(password,b64ToBytes(vault.salt),vault.iterations||310000);
+ if(!await verifyKey(candidate,vault.verifier).catch(()=>false))throw Error('Senha incorreta. Nenhum registro foi alterado.');
+ const snapshot=await exportRawDatabase(),current=(snapshot.stores.appointments||[]).find(a=>a.id===id);
+ if(stable(snapshot.meta.vault)!==stable(vault)||stable(current)!==stable(original)||current?.protectedDurable||current?.protectedFinal)throw Error('Sessão alterada; exclusão bloqueada.');
+ const target=await decryptJson(key,current.encrypted,'appointments:'+id);
+ if(target.id!==id||!target.patientId||!target.date||!target.time)throw Error('Identidade da sessão incompleta.');
+ assertSessionUnlinked(await readSessionDomain(snapshot,key),target);
+ const at=new Date().toISOString(),eventId='clinical_session_delete_'+crypto.randomUUID(),event={id:eventId,kind:'clinical-owner-session-delete-v1',targetStore:'appointments',targetId:id,clinicalSessionId:target.clinicalSessionId||id,patientId:target.patientId,targetDate:target.date,targetTime:target.time,authorizedAt:at,createdAt:at,updatedAt:at};
+ const encrypted=await encryptJson(key,event,'settings:'+eventId);
+ assertMutationAllowed();
+ const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);
+ try{
+  const [metaRows,...rows]=await Promise.all(names.map(n=>requestAsPromise(tx.objectStore(n).getAll())));
+  const actual={meta:Object.fromEntries(metaRows.map(x=>[x.key,x.value])),stores:Object.fromEntries(STORE_NAMES.map((n,i)=>[n,rows[i]]))};
+  if(Date.now()>=request.expiresAt||runtime.locked||runtime.key!==key||!runtime.dataReady||runtime.integrityBlocked||!sameLocalSnapshot(snapshot,actual))throw Error('Base mudou durante a autorização; exclusão cancelada.');
+  const tombs=withDeletedTombstone(actual.meta.syncTombstones||[],'appointments',id,true).map(t=>t.storeName==='appointments'&&t.id===id?{...t,ownerSessionDelete:true,ownerSessionKey:target.clinicalSessionId||id}:t);
+  tx.objectStore('settings').add({id:eventId,patientId:event.patientId,updatedAt:at,encrypted,protectedDurable:true});
+  tx.objectStore('appointments').delete(id);writeTombstonesIn(tx,tombs);
+ }catch(error){try{tx.abort()}catch{}await done.catch(()=>{});throw error}
+ await done;
+ const after=await exportRawDatabase(),log=(after.stores.settings||[]).find(r=>r.id===eventId);
+ if((after.stores.appointments||[]).some(a=>a.id===id)||!(after.meta.syncTombstones||[]).some(t=>isOwnerSessionTomb(t)&&t.id===id)||!log||stable(await decryptJson(key,log.encrypted,'settings:'+eventId))!==stable(event))throw Error('Falha na releitura da exclusão. Não repita sem conferir os dados.');
+ notifyChange('appointments',id,'owner-session-delete');notifyChange('settings',eventId,'owner-session-delete-audit');return event;
 }

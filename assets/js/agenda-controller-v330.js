@@ -1,6 +1,6 @@
 import {validateSlot} from './weekly-schedule-v414.mjs';
 import {data,runtime,patientById,nowISO,todayISO} from './state.js';
-import {putEncrypted,getDecryptedById,deleteRecord} from './database.js';
+import {putEncrypted,getDecryptedById,beginOwnerSessionDelete,cancelOwnerSessionDelete,authorizeOwnerSessionDelete} from './database.js';
 import {openWhatsApp} from './communications.js';
 import {modal,closeModal,toast,esc,fmtDate,money} from './ui.js';
 import {paymentStateForAppointment} from './payment-status-v322.mjs';
@@ -75,7 +75,8 @@ function showManage(id){
     </div><div class="small muted mt-8">Valor de referência: ${esc(money(p?.value||0))}</div></section>
     <section class="agenda-action-section agenda-danger-zone"><div class="section-label">Área destrutiva</div><div class="flex gap-8 wrap">
       ${(data.settings||[]).some(x=>x.kind==='clinical-owner-archive-v1'&&x.targetStore==='appointments'&&x.targetId===a.id)?'<span class="badge">Arquivamento autorizado · histórico preservado</span>':`<button class="btn danger" type="button" data-action="clinical-archive-request-v407" data-store="appointments" data-id="${esc(a.id)}">Arquivar sessão com senha</button>`}
-    </div></section>`,
+      <button class="btn danger" type="button" data-action="agenda-delete-request-v330" data-id="${esc(a.id)}">Excluir sessão com senha</button>
+    </div><p class="small muted">Somente sessões sem histórico consolidado, prontuário ou pagamento vinculado podem ser removidas.</p></section>`,
     `<button class="btn secondary" type="button" data-action="close-modal">Fechar</button>`,true);
 }
 
@@ -173,17 +174,29 @@ function sendWhatsApp(id){
   openWhatsApp(p.phone,`Olá, ${firstName(p)}. Passando para lembrar nossa sessão em ${fmtDate(a.date)}, às ${a.time}. Caso precise ajustar o horário, me avise por aqui.\n\nRichelmy Murta — Psicólogo Clínico.`);
 }
 
-function requestDelete(id){
-  const a=appointmentById(id);if(!a)throw new Error('Sessão não localizada.');const p=patientById(a.patientId);
-  modal('Confirmar exclusão',`<div class="notice danger"><strong>Esta ação remove o agendamento da base local e será propagada pela sincronização.</strong></div><p class="mt-16">Excluir a sessão de <strong>${esc(patientName(p))}</strong>, em ${esc(fmtDate(a.date))} às ${esc(a.time||'—')}?</p>`,
-    `<button class="btn secondary" type="button" data-action="appointment-open" data-id="${esc(a.id)}">Cancelar</button><button class="btn danger" type="button" data-action="agenda-delete-confirm-v330" data-id="${esc(a.id)}">Excluir definitivamente</button>`,true);
+let deleteBusy=false,deleteObserver=null;
+async function requestDelete(id){
+ if(deleteBusy)return;deleteBusy=true;
+ try{
+  deleteObserver?.disconnect();cancelOwnerSessionDelete();
+  const request=await beginOwnerSessionDelete(id);
+  modal('Excluir sessão definitivamente',`<div class="notice danger">A sessão elegível será removida e a exclusão propagada pela sincronização. Prontuários e pagamentos nunca são excluídos nesta operação.</div><p>${esc(fmtDate(request.date))} · ${esc(request.time)}</p><div class="field"><label for="agenda-delete-password">Senha do cofre</label><input id="agenda-delete-password" type="password" class="input" autocomplete="current-password"></div>`,
+    `<button class="btn secondary" type="button" data-action="close-modal">Cancelar</button><button class="btn danger" type="button" data-action="agenda-delete-confirm-v330" data-id="${esc(id)}" data-token="${esc(request.token)}">Excluir definitivamente</button>`,true);
+  const root=document.getElementById('modal-root'),button=root?.querySelector('[data-action="agenda-delete-confirm-v330"]');
+  if(!button){cancelOwnerSessionDelete(request.token);throw Error('Pedido indisponível.');}
+  deleteObserver=new MutationObserver(()=>{if(!root.contains(button)){cancelOwnerSessionDelete(request.token);deleteObserver?.disconnect();deleteObserver=null}});
+  deleteObserver.observe(root,{childList:true,subtree:true});
+ }catch(error){cancelOwnerSessionDelete();throw error}finally{deleteBusy=false}
 }
-
-async function confirmDelete(id){
-  const a=appointmentById(id);if(!a)throw new Error('Sessão não localizada.');
-  await deleteRecord('appointments',id);
+async function confirmDelete(id,element){
+ if(deleteBusy)return;deleteBusy=true;element.disabled=true;
+ const field=document.getElementById('agenda-delete-password');let password=field?.value||'';if(field)field.value='';
+ try{
+  const event=await authorizeOwnerSessionDelete(id,password,element.dataset.token);password='';
   const list=data.appointments||(data.appointments=[]),index=list.findIndex(x=>x?.id===id);if(index>=0)list.splice(index,1);
-  diagnostics.lastPersistedAt=new Date().toISOString();closeModal();window.__rmRender?.();toast('Agendamento excluído.','success');
+  if(!data.settings.some(x=>x.id===event.id))data.settings.push(event);
+  diagnostics.lastPersistedAt=new Date().toISOString();closeModal();window.__rmRender?.();toast('Sessão excluída e conferida. Sincronização pendente até confirmação do Drive.','success');
+ }catch(error){closeModal();throw error}finally{password='';deleteBusy=false;element.disabled=false;}
 }
 
 async function dispatch(action,element){
@@ -198,13 +211,14 @@ async function dispatch(action,element){
   if(action==='agenda-whatsapp-v330')return sendWhatsApp(id);
   if(action==='agenda-session-v330')return openSession(id);
   if(action==='agenda-delete-request-v330')return requestDelete(id);
-  if(action==='agenda-delete-confirm-v330')return confirmDelete(id);
+  if(action==='agenda-delete-confirm-v330')return confirmDelete(id,element);
 }
 
 async function onClick(event){
   const element=event.target.closest?.('[data-action]');if(!element)return;
   const action=element.dataset.action;if(!ACTIONS.has(action))return;
   event.preventDefault();
+  if(action.startsWith('agenda-delete-')&&!event.isTrusted)return;
   try{await dispatch(action,element)}catch(error){noteAction(action,error);toast(error?.message||'Não foi possível concluir a ação.','error')}
 }
 
