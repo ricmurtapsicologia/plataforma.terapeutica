@@ -9,6 +9,7 @@ if(!browser||process.argv.length!==3)throw Error('Informe o Chromium instalado n
 const probes=[
  ['browser-persistence-v271.html',/^P0_BROWSER_PERSISTENCE_PASS$/,1280,800,false],
  ['agenda-browser-v330.html',/^AGENDA_V330_BROWSER_PASS$/,1280,800,false],
+ ['agenda-browser-v330.html',/^AGENDA_V330_BROWSER_PASS$/,390,844,false],
  ['session-delete-v418-browser.html',/^SESSION_DELETE_V418_PASS [0-9]+$/,1280,800,true],
  ['session-delete-v418-browser.html',/^SESSION_DELETE_V418_PASS [0-9]+$/,390,844,true],
  ['schedule-retirement-v421-browser.html',/^SCHEDULE_RETIREMENT_V421_PASS [0-9]+$/,1280,800,false,true],
