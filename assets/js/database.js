@@ -1,3 +1,5 @@
+import {ownerSessionAttendanceEvidence} from './clinical-attendance-evidence-v422.mjs';
+export {ownerSessionAttendanceEvidence} from './clinical-attendance-evidence-v422.mjs';
 import {STORE_NAMES,SCHEMA_VERSION,runtime,todayISO} from './state.js';
 import {durableMergeDecision} from './clinical-durability-policy-v404.mjs';
 import {isSubstantiveRecord,isPlaceholderRecord,isExplicitTestArtifact} from './clinical-documentation-policy-v374.mjs';
@@ -562,13 +564,7 @@ const NO_PAYMENT=new Set(['','pendente','nao pago','nao informado','sem cobranca
 // The generic durability policy remains conservative for automatic writes.
  // For the authenticated individual deletion only, distinguish a stored
  // booking status from actual or ambiguous attendance/clinical evidence.
- export function ownerSessionAttendanceEvidence(session){
-  const attendance=clean(session?.attendanceStatus),evidence=clean(session?.attendanceEvidence);
-  if(['presente','compareceu'].includes(attendance))return 'confirmed';
-  if(session?.gemini?.attendanceVerified===true&&(session.gemini.fileId||(session.source?.type==='google-meet-gemini'&&session.source.fileId)))return 'confirmed';
-  if(!NO_PRESENCE.has(attendance)||session?.gemini?.fileId||(Array.isArray(session?.gemini?.fileIds)&&session.gemini.fileIds.length)||session?.gemini?.attendanceVerified||session?.gemini?.attendanceVerifiedAt||/gemini|meet-notes/i.test(String(session?.source?.type||session?.source?.kind||''))||(!blank(session?.source?.fileId)&&session.source?.type!=='google-calendar')||!['','calendar','platform'].includes(evidence)||session?.sessionStartedAt||session?.sessionEndedAt||!blank(session?.clinicalSessionState)||!blank(session?.sessionEndSource)||Number(session?.actualDurationMinutes)>0||['presente','compareceu'].includes(clean(session?.sessionPreviousAttendanceStatus))||['presente','compareceu'].includes(clean(session?.gemini?.previousAttendance?.attendanceStatus))||((!attendance||attendance==='nao marcada')&&evidence!=='calendar'&&(!blank(session?.attendanceUpdatedAt)||evidence==='platform')))return 'ambiguous';
-  return 'none';
- }
+
  function assertOwnerEligibleSession(session,row,{allowBookingFlag=false,legacyPolicy=false}={}){
  const attendance=clean(session.attendanceStatus),status=clean(session.status);
  if(legacyPolicy?(!NO_PRESENCE.has(attendance)||status==='realizada'||evidenceRank(session)>=2||session.gemini?.fileId||(Array.isArray(session.gemini?.fileIds)&&session.gemini.fileIds.length)||session.gemini?.attendanceVerified||/gemini|meet-notes/i.test(String(session.source?.type||session.source?.kind||''))||(!blank(session.source?.fileId)&&session.source?.type!=='google-calendar')||clean(session.attendanceEvidence)==='gemini'||session.sessionStartedAt||session.sessionEndedAt||!blank(session.clinicalSessionState)||Number(session.actualDurationMinutes)>0):ownerSessionAttendanceEvidence(session)!=='none')throw Error('Exclusão bloqueada: presença confirmada, sessão realizada/em atendimento ou evidência clínica. O histórico consolidado não será removido.');
@@ -742,27 +738,29 @@ async function planScheduleRetirement(snapshot,key,id,mode,cutoff,now=new Date()
  if(patient.id!==id||!['inactivate','cleanup'].includes(mode))throw Error('Identidade ou operação inválida.');
  if(mode==='inactivate'&&['Inativo','Encerrado','Arquivado','Profissional'].includes(patient.status)||mode==='cleanup'&&patient.status!=='Inativo')throw Error('O estado do cadastro mudou. Reabra a revisão.');
  if(!validCivilDate(cutoff)||cutoff>todayISO()||(mode==='inactivate'&&cutoff!==todayISO()))throw Error('Informe uma data civil válida, não futura.');
- const domain=await readSessionDomain(snapshot,key),eligible=[],protectedRows=[];
+ const domain=await readSessionDomain(snapshot,key),eligible=[],protectedRows=[],protectionReasons={};
+ const preserve=(id,reason)=>{protectedRows.push(id);protectionReasons[reason]=(protectionReasons[reason]||0)+1;};
  if(mode==='inactivate'&&domain.appointments.some(a=>a.patientId===id&&a.clinicalSessionState==='Em atendimento'&&!a.sessionEndedAt))throw Error('Encerre a sessão em andamento antes de inativar.');
  for(const target of domain.appointments){
   if(target.patientId!==id)continue;
   let inScope=false;
-  if(!validCivilDate(target.date)){protectedRows.push(target.id);continue;}
+  if(!validCivilDate(target.date)){preserve(target.id,'identity');continue;}
   if(mode==='cleanup')inScope=target.date>cutoff;
   else if(target.date>=cutoff){
-   if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(target.time||'')){protectedRows.push(target.id);continue;}
+   if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(target.time||'')){preserve(target.id,'identity');continue;}
    inScope=new Date(target.date+'T'+target.time+':00').getTime()>now.getTime();
   }
   if(!inScope)continue;
   const raw=(snapshot.stores.appointments||[]).find(r=>r.id===target.id);
-  if(!target.id||!target.patientId||!validCivilDate(target.date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(target.time||'')){protectedRows.push(target.id);continue;}
+  if(!target.id||!target.patientId||!validCivilDate(target.date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(target.time||'')){preserve(target.id,'identity');continue;}
   let artifacts;
   try{assertOwnerEligibleSession(target,raw,{allowBookingFlag:true});artifacts=await ownerArtifacts(snapshot,domain,target,{permitShells:true});}
   catch(error){
    // Only explicit domain eligibility rejections are preservable; corruption or
    // crypto errors abort rather than being silently classified as protected.
    if(!String(error?.message||'').startsWith('Exclusão bloqueada:'))throw error;
-   protectedRows.push(target.id);continue;
+   const message=String(error.message),evidence=ownerSessionAttendanceEvidence(target);
+   preserve(target.id,evidence==='confirmed'?'attendance':evidence==='ambiguous'?'evidence':/pagamento|financeir/.test(message)?'financial':/prontuário|registro clínico/.test(message)?'clinical':/identidade|vínculo/.test(message)?'identity':'other');continue;
   }
   eligible.push({target,raw,artifacts});
  }
@@ -781,7 +779,7 @@ async function planScheduleRetirement(snapshot,key,id,mode,cutoff,now=new Date()
   }
  }
  const order=(a,b)=>String(a.target.id).localeCompare(String(b.target.id));eligible.sort(order);protectedRows.sort();rules.sort((a,b)=>a.id.localeCompare(b.id));
- return{patient,row,eligible,protectedRows,rules};
+ return{patient,row,eligible,protectedRows,rules,protectionReasons};
 }
 const summarySchedulePlan=p=>({eligible:p.eligible.length,protected:p.protectedRows.length,emptyRecords:p.eligible.flatMap(x=>x.artifacts).filter(a=>a.store==='records').length,emptyPayments:p.eligible.flatMap(x=>x.artifacts).filter(a=>a.store==='payments').length,rules:p.rules.length});
 export async function beginOwnerScheduleRetirement(id,{mode,cutoff}={}){
@@ -793,7 +791,7 @@ export async function beginOwnerScheduleRetirement(id,{mode,cutoff}={}){
  if(!snapshot.meta.vault||ownerScheduleChallenge?.token!==token||runtime.locked||runtime.key!==key||!runtime.dataReady)throw Error('Acesso mudou.');
  const expiresAt=Date.now()+120000;
  ownerScheduleChallenge={token,key,expiresAt,id,mode,cutoff,snapshot,plan};
- return {token,expiresAt,...summarySchedulePlan(plan)};
+ return {token,expiresAt,...summarySchedulePlan(plan),protectionReasons:plan.protectionReasons};
 }
 export async function authorizeOwnerScheduleRetirement(id,password,token){
  const request=ownerScheduleChallenge;cancelOwnerScheduleRetirement();assertMutationAllowed();

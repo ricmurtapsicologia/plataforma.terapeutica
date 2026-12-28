@@ -83,6 +83,18 @@ try{
   assert(document.querySelector('[data-action="agenda-delete-request-v330"]'),'password-protected delete entry missing');
   assert(!document.querySelector('[data-action="agenda-delete-confirm-v330"]'),'unexpected direct removal');
   assert((await db.getDecryptedById('appointments','a3',vault.key))?.id==='a3','opening destructive controls removed appointment');
+
+  // V422: exercise the same Patient > Sessions renderer, with an entirely fictitious history.
+  const {renderTimeline}=await import('../assets/js/modules/patients.js');
+  const probe={id:'v422-fixture',name:'Cadastro fictício',status:'Inativo'};
+  const slot={patientId:probe.id,date:'2099-01-01',time:'10:00',status:'Realizada',attendanceStatus:''};
+  state.data.appointments.push({...slot,id:'v422-status-only'},{...slot,id:'v422-present',attendanceStatus:'Presente'},{...slot,id:'v422-ambiguous',attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-01T10:00:00Z'},{...slot,id:'v422-gemini',gemini:{attendanceVerified:true,fileId:'synthetic'}});
+  const panel=document.createElement('div');panel.innerHTML=renderTimeline(probe);document.body.appendChild(panel);
+  const card=[...panel.querySelectorAll('.patient-session-row')].find(x=>x.textContent.includes('Realizada sem presença confirmada'));
+  assert(card&&card.dataset.sessionState==='scheduled'&&card.textContent.includes('Não pago')&&card.textContent.includes('Sem prontuário')&&card.textContent.includes('Gerenciar'),'status-only patient timeline marked present or missing actions');
+  assert(panel.querySelectorAll('[data-session-state="present"]').length===2,'explicit/Gemini presence count incorrect');
+  assert(panel.textContent.includes('Evidência clínica a conferir'),'ambiguous attendance not distinguished');
+  panel.remove();
   result.textContent='AGENDA_V330_BROWSER_PASS';
 }catch(error){if(!String(result.textContent).includes('FAIL'))result.textContent=`AGENDA_V330_FAIL: ${error?.message||error}`;throw error}
 </script>

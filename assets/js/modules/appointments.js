@@ -1,3 +1,4 @@
+import {sessionPresentation} from '../clinical-attendance-evidence-v422.mjs';
 import {visibleSlot,weekNotice} from '../weekly-schedule-v414.mjs';
 import {data,patientById,todayISO} from '../state.js';
 import {pageHead,esc,fmtDate} from '../ui.js';
@@ -12,8 +13,8 @@ function addDays(date,days){const d=new Date(date);d.setDate(d.getDate()+days);r
 function isoDate(date){const y=date.getFullYear(),m=String(date.getMonth()+1).padStart(2,'0'),d=String(date.getDate()).padStart(2,'0');return`${y}-${m}-${d}`}
 function mondayOf(value){const d=new Date(`${value}T12:00:00`),shift=(d.getDay()+6)%7;d.setDate(d.getDate()-shift);return d}
 function minutesFromStart(time='00:00'){const [h,m]=String(time||'00:00').split(':').map(Number);return(h-START_HOUR)*60+m}
-function eventClass(a){if(a?.attendanceStatus==='Faltou')return'missed';if(a?.attendanceStatus==='Desmarcou')return'cancelled';if(a?.attendanceStatus==='Presente')return'done';const status=a?.status||'';return status==='Confirmada'?'confirmed':status==='Realizada'?'done':status==='Cancelada'?'cancelled':'pending'}
-function sessionState(a){return a?.attendanceStatus||a?.status||'Aguardando confirmação'}
+const eventClass=a=>sessionPresentation(a).agenda;
+const sessionState=a=>sessionPresentation(a).label;
 function patientDisplayName(p,fallback='Compromisso'){return String(p?.preferredName||p?.name||fallback||'Compromisso').trim()||fallback}
 function agendaDisplayName(p,fallback='Compromisso'){
   const preferred=String(p?.preferredName||'').trim();

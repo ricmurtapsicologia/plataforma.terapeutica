@@ -28,6 +28,7 @@ try{
  await rejects(()=>db.putEncrypted('patients',{...p,status:'Inativo'},key),/Use Inativar paciente/);
  let ticket=await db.beginOwnerScheduleRetirement(p.id,{mode:'inactivate',cutoff:todayISO()});
  assert(ticket.eligible===2&&ticket.protected===3&&ticket.rules===1&&ticket.emptyRecords===1,'incorrect preview counts');
+ assert(ticket.protectionReasons.attendance===1&&ticket.protectionReasons.financial===1&&ticket.protectionReasons.clinical===1,'protection reasons not aggregated');
  await rejects(()=>db.authorizeOwnerScheduleRetirement(p.id,'wrong',ticket.token),/Senha incorreta/);
  assert((await db.getDecryptedById('patients',p.id,key)).status==='Ativo','wrong password changed status');
  assert(await db.getDecryptedById('appointments','future-clear',key),'wrong password deleted');
