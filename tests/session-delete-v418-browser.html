@@ -5,21 +5,22 @@ import * as db from '../assets/js/database.js';
 import {data,runtime,STORE_NAMES} from '../assets/js/state.js';
 import {mergeSnapshots,forceState} from '../assets/js/sync-merge-v260.mjs';
 import {encryptJson} from '../assets/js/crypto.js';
+import {paymentStateForAppointment,sessionReferenceValue} from '../assets/js/payment-status-v322.mjs';
 const password='SYNTHETIC-TEST-ONLY',result=document.getElementById('result'),count={pass:0};
 const assert=(v,msg)=>{if(!v)throw Error(msg);count.pass++};
 const rejects=async(fn,pattern)=>{let e;try{await fn()}catch(error){e=error}assert(e&&pattern.test(e.message),String(e?.message||'Expected rejection')+' / '+pattern)};
 const session=(id,day,extra={})=>({id,clinicalSessionId:id+'-clinical',patientId:'fixture-p',date:'2099-01-'+day,time:'10:00',status:'Agendada',attendanceStatus:'',updatedAt:'2099-01-01T00:00:00Z',...extra});
 try{
  const vault=await db.createVault(password);runtime.key=vault.key;runtime.locked=false;runtime.dataReady=true;runtime.route='agenda';
- const p={id:'fixture-p',name:'Pessoa fictícia',preferredName:'Pessoa',status:'Ativo',updatedAt:'2099-01-01T00:00:00Z'};
- const base=[session('a-clear','10'),session('a-record','11'),session('a-payment','12'),session('a-confirmed','13',{status:'Confirmada'}),session('a-race','14'),session('a-ui','15'),session('a-remote','16'),session('a-lock','17')];
+ const p={id:'fixture-p',name:'Pessoa fictícia',preferredName:'Pessoa',status:'Ativo',value:180,updatedAt:'2099-01-01T00:00:00Z'};
+ const base=[session('a-clear','10'),session('a-record','11'),session('a-payment','12'),session('a-confirmed','13',{status:'Confirmada',attendanceStatus:'Presente'}),session('a-race','14'),session('a-ui','15'),session('a-remote','16'),session('a-lock','17')];
  data.patients=[p];data.appointments=base;data.records=[];data.payments=[];data.settings=[];
  await db.putEncrypted('patients',p,vault.key);await db.bulkPutEncrypted('appointments',base,vault.key);
  const rec={id:'r-1',patientId:p.id,appointmentId:'a-record',date:'2099-01-11',time:'10:00',text:'Dado inteiramente fictício',status:'Finalizado'};
  const pay={id:'pay-1',patientId:p.id,appointmentId:'a-payment',date:'2099-01-12',status:'Pago',value:100};
  await db.putEncrypted('records',rec,vault.key);await db.putEncrypted('payments',pay,vault.key);
- await rejects(()=>db.beginOwnerSessionDelete('a-confirmed'),/consolidada/);
- await rejects(()=>db.beginOwnerSessionDelete('a-record'),/vinculad/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-confirmed'),/presença confirmada/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-record'),/prontuário vinculad/);
  await rejects(()=>db.beginOwnerSessionDelete('a-payment'),/vinculad/);
  let q=await db.beginOwnerSessionDelete('a-clear');
  await rejects(()=>db.authorizeOwnerSessionDelete('a-clear','wrong-synthetic',q.token),/Senha incorreta/);
@@ -63,6 +64,73 @@ try{
  await rejects(()=>db.replaceLocalFromPrincipalBackup(originWithoutMarker,password,{confirmed:true,expectedLocal:after}),/exclusão individual ausente/);
  await db.importRawDatabase(merged,{expectedLocal:after});
  assert(!await db.getDecryptedById('appointments','a-clear',vault.key),'import restored old row');
+ // V419: status de agenda não é presença. Marcadores vazios só são
+ // retirados quando sua identidade e ausência de conteúdo são verificáveis.
+ const booking=session('a-shell','18',{status:'Confirmada',value:180,paymentStatus:'Não pago',paymentId:'empty-pay',calendarEventId:'calendar-fixture-deleted'});
+ const cases=[booking,session('a-no-show','19',{status:'Confirmada',attendanceStatus:'Faltou',attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-19T11:00:00Z'}),session('a-cancel','20',{status:'Cancelada',attendanceStatus:'Desmarcou'}),session('a-await','21',{status:'Aguardando confirmação',value:180}),session('a-content','22'),session('a-receivable','23'),session('a-gemini','24',{source:{type:'google-meet-gemini',fileId:'fixture-transcript'}}),session('a-in-progress','25',{sessionStartedAt:'2099-01-25T10:00:00Z'}),session('a-same-date-other','26'),session('a-ambiguous','27')];
+ const marker={id:'missing_record_a-shell',patientId:p.id,appointmentId:'a-shell',clinicalSessionId:booking.clinicalSessionId,date:booking.date,time:booking.time,title:'Evolução de sessão — registro pendente',text:'Não há prontuário.',followup:'',status:'Rascunho',recordState:'AUSENTE_EDITAVEL',requiresReview:true,editable:true,source:{type:'missing-record-placeholder',fileId:'missing:a-shell',appointmentId:'a-shell'}};
+ const draft={id:'draft_record_fixture_a-shell',patientId:p.id,appointmentId:'a-shell',clinicalSessionId:booking.clinicalSessionId,date:booking.date,time:booking.time,title:'Evolução de sessão',text:'',followup:'',status:'Rascunho',requiresReview:true};
+ const emptyPay={id:'empty-pay',patientId:p.id,appointmentId:'a-shell',clinicalSessionId:booking.clinicalSessionId,date:booking.date,status:'Pendente',value:0,note:'',method:'Pix'};
+ const content={id:'draft_record_content',patientId:p.id,appointmentId:'a-content',date:'2099-01-22',time:'10:00',status:'Rascunho',text:'abc'};
+ const realPending={id:'real-receivable',patientId:p.id,appointmentId:'a-receivable',date:'2099-01-23',status:'Pendente',value:100,note:''};
+ const different={id:'another-session-record',patientId:p.id,appointmentId:'some-other-session',date:'2099-01-26',time:'10:00',status:'Finalizado',text:'conteúdo fictício de outra sessão'};
+ const ambiguous={id:'ambiguous-record',patientId:p.id,date:'2099-01-27',time:'10:00',status:'Rascunho',text:'texto fictício sem vínculo'};
+ await db.bulkPutEncrypted('appointments',cases,vault.key);
+ await db.bulkPutEncrypted('records',[marker,draft,content,different,ambiguous],vault.key);
+ await db.bulkPutEncrypted('payments',[emptyPay,realPending],vault.key);
+ const beforeShell=await db.exportRawDatabase();
+ const nominal=cases.find(a=>a.id==='a-await');assert(sessionReferenceValue(nominal,p)===180&&paymentStateForAppointment(nominal,{appointments:cases,payments:[emptyPay,realPending]}).code==='unpaid','nominal session fee is not a payment');
+ await rejects(()=>db.beginOwnerSessionDelete('a-content'),/prontuário vinculado/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-receivable'),/lançamento financeiro vinculado/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-gemini'),/evidência clínica/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-in-progress'),/sessão realizada\/em atendimento/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-ambiguous'),/mesma data/);
+ q=await db.beginOwnerSessionDelete('a-shell');assert(q.emptyRecords===2&&q.emptyPayments===1,'empty shells not recognized');
+ const shellAudit=await db.authorizeOwnerSessionDelete('a-shell',password,q.token);
+ assert(shellAudit.retiredArtifacts.length===3&&shellAudit.targetWasProtected===true,'shell audit absent or booking flag not recognized');
+ const afterShell=await db.exportRawDatabase();
+ for(const [store,id] of [['appointments','a-shell'],['records',marker.id],['records',draft.id],['payments',emptyPay.id]]){
+  assert(!await db.getDecryptedById(store,id,vault.key),'eligible row still present: '+id);
+  assert(afterShell.meta.syncTombstones.some(t=>t.storeName===store&&t.id===id&&t.permanent===true),'marker tomb missing '+id);
+ }
+ for(const [store,row] of [['records',content],['records',different],['records',ambiguous],['payments',realPending],['payments',pay],['records',rec]]){
+  assert(JSON.stringify(afterShell.stores[store].find(r=>r.id===row.id))===JSON.stringify(beforeShell.stores[store].find(r=>r.id===row.id)),'genuine linked data modified '+row.id);
+ }
+ await rejects(()=>db.putEncrypted('appointments',session('new-calendar','18',{calendarEventId:booking.calendarEventId}),vault.key),/excluído definitivamente/);
+ await rejects(()=>db.putEncrypted('records',marker,vault.key),/excluído definitivamente/);
+ const verifiedShell=await db.reconcileValidatedSnapshots(afterShell,beforeShell,vault.key),mergedShell=mergeSnapshots(verifiedShell.local,verifiedShell.remote,STORE_NAMES);
+ assert(!mergedShell.stores.appointments.some(r=>r.id==='a-shell')&&!mergedShell.stores.records.some(r=>r.id===marker.id||r.id===draft.id)&&!mergedShell.stores.payments.some(r=>r.id===emptyPay.id),'stale booking or shell resurrected');
+ const paidReplica=structuredClone(beforeShell),remotePaid=paidReplica.stores.payments.find(r=>r.id===emptyPay.id);remotePaid.encrypted=await encryptJson(vault.key,{...emptyPay,status:'Pago',value:100},'payments:'+emptyPay.id);remotePaid.protectedDurable=true;
+ await rejects(()=>db.reconcileValidatedSnapshots(afterShell,paidReplica,vault.key),/pagamento confirmado/);
+ const writtenDraft=structuredClone(beforeShell),remoteDraft=writtenDraft.stores.records.find(r=>r.id===draft.id);remoteDraft.encrypted=await encryptJson(vault.key,{...draft,text:'conteúdo novo na réplica'},'records:'+draft.id);remoteDraft.protectedDurable=true;
+ await rejects(()=>db.reconcileValidatedSnapshots(afterShell,writtenDraft,vault.key),/prontuário vinculado/);
+ const presentReplica=structuredClone(beforeShell),remotePresent=presentReplica.stores.appointments.find(r=>r.id===booking.id);remotePresent.encrypted=await encryptJson(vault.key,{...booking,status:'Realizada',attendanceStatus:'Presente'},'appointments:'+booking.id);
+ await rejects(()=>db.reconcileValidatedSnapshots(afterShell,presentReplica,vault.key),/conflita/);
+ await db.importRawDatabase(mergedShell,{expectedLocal:afterShell});
+ assert(!await db.getDecryptedById('appointments','a-shell',vault.key),'import resurrected booking');
+ // Exercise reverse sync on the stale device, including its old booking-only
+ // protectedDurable flag: the authenticated exact deletion must carry through.
+ const rawAfter=await db.exportRawDatabase();const staleProtected=structuredClone(beforeShell);assert(staleProtected.stores.appointments.find(a=>a.id==='a-shell').protectedDurable,'fixture not protected');
+ const reverse=await db.reconcileValidatedSnapshots(staleProtected,rawAfter,vault.key);
+ assert(!reverse.local.stores.appointments.some(a=>a.id==='a-shell'),'verified booking flag was not reconciled');
+ const resurrect=structuredClone(staleProtected);resurrect.stores.appointments.push({id:'calendar-replay',patientId:p.id,encrypted:await encryptJson(vault.key,session('calendar-replay','18',{calendarEventId:booking.calendarEventId}),'appointments:calendar-replay')});
+ await rejects(()=>db.reconcileValidatedSnapshots(rawAfter,resurrect,vault.key),/reapareceu/);
+ // Simulate a second *synthetic* device offline before the authenticated deletion.
+ // This page creates its own synthetic vault and only runs on localhost.
+ const testDb=await db.openDatabase(),restoreNames=['meta',...STORE_NAMES],fixtureTx=testDb.transaction(restoreNames,'readwrite');
+ const done=new Promise((resolve,reject)=>{fixtureTx.oncomplete=resolve;fixtureTx.onabort=fixtureTx.onerror=()=>reject(fixtureTx.error)});
+ fixtureTx.objectStore('meta').clear();for(const [key,value] of Object.entries(staleProtected.meta))fixtureTx.objectStore('meta').put({key,value});
+ for(const name of STORE_NAMES){const store=fixtureTx.objectStore(name);store.clear();for(const row of staleProtected.stores[name]||[])store.put(row)}
+ await done;
+ const currentReplica=await db.exportRawDatabase();assert(db.sameLocalSnapshot(currentReplica,staleProtected),'stale device fixture mismatch');
+ await db.importRawDatabase(rawAfter,{expectedLocal:currentReplica});
+ assert(!await db.getDecryptedById('appointments','a-shell',vault.key)&&!await db.getDecryptedById('records',marker.id,vault.key),'receiving stale device failed to honor verified deletion');
+ for(const id of ['a-no-show','a-cancel','a-await','a-same-date-other']){
+  const ticket=await db.beginOwnerSessionDelete(id);await db.authorizeOwnerSessionDelete(id,password,ticket.token);
+  assert(!await db.getDecryptedById('appointments',id,vault.key),'eligible no-attendance slot not removed '+id);
+ }
+ assert(await db.getDecryptedById('records',different.id,vault.key),'independent same-day record was removed');
+
  data.appointments=await db.getAllDecrypted('appointments',vault.key);data.records=await db.getAllDecrypted('records',vault.key);data.payments=await db.getAllDecrypted('payments',vault.key);data.settings=await db.getAllDecrypted('settings',vault.key);
  await import('../assets/js/agenda-controller-v330.js');
  document.getElementById('session').click();
