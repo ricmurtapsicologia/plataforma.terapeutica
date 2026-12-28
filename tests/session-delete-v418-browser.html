@@ -13,7 +13,7 @@ const session=(id,day,extra={})=>({id,clinicalSessionId:id+'-clinical',patientId
 try{
  const vault=await db.createVault(password);runtime.key=vault.key;runtime.locked=false;runtime.dataReady=true;runtime.route='agenda';
  const p={id:'fixture-p',name:'Pessoa fictícia',preferredName:'Pessoa',status:'Ativo',value:180,updatedAt:'2099-01-01T00:00:00Z'};
- const base=[session('a-clear','10'),session('a-record','11'),session('a-payment','12'),session('a-confirmed','13',{status:'Confirmada',attendanceStatus:'Presente'}),session('a-race','14'),session('a-ui','15'),session('a-remote','16'),session('a-lock','17')];
+ const base=[session('a-clear','10'),session('a-record','11'),session('a-payment','12'),session('a-confirmed','13',{status:'Confirmada',attendanceStatus:'Presente'}),session('a-race','14'),session('a-ui','15',{status:'Realizada',value:180,paymentStatus:'Não pago'}),session('a-remote','16'),session('a-lock','17')];
  data.patients=[p];data.appointments=base;data.records=[];data.payments=[];data.settings=[];
  await db.putEncrypted('patients',p,vault.key);await db.bulkPutEncrypted('appointments',base,vault.key);
  const rec={id:'r-1',patientId:p.id,appointmentId:'a-record',date:'2099-01-11',time:'10:00',text:'Dado inteiramente fictício',status:'Finalizado'};
@@ -131,10 +131,45 @@ try{
  }
  assert(await db.getDecryptedById('records',different.id,vault.key),'independent same-day record was removed');
 
+ // V420: actual attendance, not a calendar/booking status, is decisive.
+ const statusCases=[
+  session('a-auto-future','28',{status:'Realizada',value:180,paymentStatus:'Não pago',calendarEventId:'auto-future-calendar'}),
+  session('a-auto-past','29',{date:'1900-01-29',status:'Realizada',attendanceEvidence:'calendar',calendarImportedAt:'1900-01-28T10:00:00Z',source:{type:'google-calendar',fileId:'calendar-past'}}),
+  session('a-auto-manual','30',{status:'Realizada',attendanceStatus:'Presente',attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-30T11:00:00Z'}),
+  session('a-auto-gemini','31',{status:'Realizada',gemini:{fileId:'synthetic-authenticated-source',attendanceVerified:true}}),
+  session('a-auto-ambiguous','01',{status:'Realizada',attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-01T11:00:00Z'}),
+  session('a-auto-end','02',{status:'Realizada',sessionEndedAt:'2099-01-02T11:00:00Z'}),
+  session('a-auto-paid','03',{status:'Realizada',paymentReconciled:true}),
+  session('a-auto-material','04',{status:'Realizada'})
+ ];
+ await db.bulkPutEncrypted('appointments',statusCases,vault.key);
+ await db.putEncrypted('records',{id:'material-auto-fictitious',patientId:p.id,appointmentId:'a-auto-material',date:'2099-01-04',status:'Rascunho',text:'Conteúdo fictício'},vault.key);
+ for(const id of ['a-auto-manual','a-auto-gemini','a-auto-ambiguous','a-auto-end'])await rejects(()=>db.beginOwnerSessionDelete(id),/presença confirmada|evidência clínica/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-auto-paid'),/pagamento confirmado/);
+ await rejects(()=>db.beginOwnerSessionDelete('a-auto-material'),/prontuário vinculado/);
+ const beforeAuto=await db.exportRawDatabase(),futureAuto=statusCases[0];
+ assert(beforeAuto.stores.appointments.find(a=>a.id===futureAuto.id).protectedDurable,'legacy conservative protection changed');
+ for(const id of ['a-auto-future','a-auto-past']){
+  const ticket=await db.beginOwnerSessionDelete(id),event=await db.authorizeOwnerSessionDelete(id,password,ticket.token);
+  assert(event.eligibilityVersion===3&&!await db.getDecryptedById('appointments',id,vault.key),'status-only booking not removed: '+id);
+ }
+ const afterAuto=await db.exportRawDatabase();
+ const verifiedAuto=await db.reconcileValidatedSnapshots(afterAuto,beforeAuto,vault.key),mergedAuto=mergeSnapshots(verifiedAuto.local,verifiedAuto.remote,STORE_NAMES);
+ assert(!mergedAuto.stores.appointments.some(a=>['a-auto-future','a-auto-past'].includes(a.id)),'automatic status booking resurrected');
+ const changedAuto=structuredClone(beforeAuto),changedRow=changedAuto.stores.appointments.find(a=>a.id===futureAuto.id);
+ changedRow.encrypted=await encryptJson(vault.key,{...futureAuto,attendanceStatus:'Presente',attendanceEvidence:'platform',attendanceUpdatedAt:'2099-01-28T11:00:00Z'},'appointments:'+futureAuto.id);
+ await rejects(()=>db.reconcileValidatedSnapshots(afterAuto,changedAuto,vault.key),/conflita/);
+ await rejects(()=>db.putEncrypted('appointments',session('auto-calendar-replay','28',{calendarEventId:futureAuto.calendarEventId}),vault.key),/excluído definitivamente/);
+ assert(await db.getDecryptedById('records','material-auto-fictitious',vault.key),'clinical content removed');
+ await db.importRawDatabase(mergedAuto,{expectedLocal:afterAuto});
+ assert(!await db.getDecryptedById('appointments','a-auto-future',vault.key)&&!await db.getDecryptedById('appointments','a-auto-past',vault.key),'status-only booking reappeared on import');
+
  data.appointments=await db.getAllDecrypted('appointments',vault.key);data.records=await db.getAllDecrypted('records',vault.key);data.payments=await db.getAllDecrypted('payments',vault.key);data.settings=await db.getAllDecrypted('settings',vault.key);
  await import('../assets/js/agenda-controller-v330.js');
  document.getElementById('session').click();
  const btn=document.querySelector('[data-action=agenda-delete-request-v330]');assert(btn&&btn.textContent.includes('Excluir sessão com senha'),'canonical UI missing');
+ assert(document.querySelector('.agenda-session-summary')?.textContent.includes('Realizada sem presença confirmada'),'status-only booking falsely shown as completed');
+ assert(!document.querySelector('[data-action=clinical-archive-request-v407]'),'archive action remained in Agenda');
  btn.click();assert(!document.querySelector('#agenda-delete-password'),'untrusted deletion click accepted');
  window.__fixtureDelete={db,key:vault.key,count,assert};
  result.textContent='SESSION_DELETE_V418_PASS '+count.pass;
