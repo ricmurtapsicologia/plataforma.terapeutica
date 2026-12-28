@@ -1,3 +1,4 @@
+import {sessionPresentation} from './clinical-attendance-evidence-v422.mjs';
 import {data,runtime,patientById,nowISO,todayISO} from './state.js';
 import {bulkPutEncryptedAtomic,getDecryptedById} from './database.js';
 import {modal,closeModal,toast,esc,fmtDate} from './ui.js';
@@ -32,7 +33,7 @@ function editor(){
 }
 function list(title,rows){
   if(!rows.length)return '';
-  return `<details open><summary>${title} (${rows.length})</summary><ul data-sensitive>${rows.map(a=>`<li>${esc(fmtDate(a.date))} às ${esc(a.time)} · ${esc(a.attendanceStatus||a.status||'Agendada')}</li>`).join('')}</ul></details>`;
+  return `<details open><summary>${title} (${rows.length})</summary><ul data-sensitive>${rows.map(a=>`<li>${esc(fmtDate(a.date))} às ${esc(a.time)} · ${esc(sessionPresentation(a).label)}</li>`).join('')}</ul></details>`;
 }
 function preview(disable){
   const p=current();
