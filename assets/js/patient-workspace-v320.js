@@ -19,12 +19,12 @@ function simplifyHeader(){
  const inactive=['Inativo','Encerrado','Arquivado'].includes(p.status);
  for(const b of host.querySelectorAll(':scope > button')){
   const a=b.dataset.action||'';
-  b.hidden=!['schedule-selected-patient','choose-patient','edit-patient','inactivate-patient','end-patient-care','rm-reactivate-patient-v380','clinical-session-start-v370','clinical-session-open-meet-v370','clinical-session-end-v370','clinical-session-start-flex-v372'].includes(a)||(a==='schedule-selected-patient'&&inactive)||(a==='inactivate-patient'&&inactive)||(a==='end-patient-care'&&['Encerrado','Arquivado'].includes(p.status));
+  b.hidden=!['schedule-selected-patient','choose-patient','edit-patient','inactivate-patient','cleanup-inactive-schedule','end-patient-care','rm-reactivate-patient-v380','clinical-session-start-v370','clinical-session-open-meet-v370','clinical-session-end-v370','clinical-session-start-flex-v372'].includes(a)||(a==='schedule-selected-patient'&&inactive)||(a==='inactivate-patient'&&inactive)||(a==='cleanup-inactive-schedule'&&p.status!=='Inativo')||(a==='end-patient-care'&&['Encerrado','Arquivado'].includes(p.status));
  }
  const add=(action,label,kind='secondary')=>{if(host.querySelector('[data-action="'+action+'"]'))return;const b=document.createElement('button');b.type='button';b.className='btn '+kind;b.dataset.action=action;b.dataset.id=p.id;b.textContent=label;host.append(b)};
  add('edit-patient','Editar cadastro');
  if(!inactive)add('inactivate-patient','Inativar paciente');
- if(p.status==='Inativo')add('rm-reactivate-patient-v380','Reativar paciente');
+ if(p.status==='Inativo'){add('rm-reactivate-patient-v380','Reativar paciente');add('cleanup-inactive-schedule','Revisar agenda após inativação');}
  if(!['Encerrado','Arquivado'].includes(p.status))add('end-patient-care','Encerrar atendimento');
  if(inactive)document.querySelectorAll('#patient-workspace [data-action="schedule-selected-patient"]').forEach(b=>{b.hidden=true;b.disabled=true});
 }

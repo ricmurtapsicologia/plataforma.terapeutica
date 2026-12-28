@@ -16,8 +16,29 @@ export function weeklyRule(patient,anchor,time){
   if(!/^(?:0[6-9]|1[0-9]|2[0-3]):[0-5][0-9]$/.test(time))throw Error('Escolha um horário da grade, a partir das 06:00.');
   return {id:'weekly_slot_'+patient.id,kind:'weekly-slot',patientId:patient.id,active:true,anchor,time,from:monday(anchor),day:weekday(anchor)};
 }
+const scheduleRetirements=(data,id)=>(data.settings||[]).filter(x=>x?.kind==='clinical-owner-schedule-retirement-v1'&&x.patientId===id&&x.authorizedAt&&x.cutoff).sort((a,b)=>String(b.authorizedAt).localeCompare(String(a.authorizedAt)));
+export function scheduleRetirementFor(data,id){return scheduleRetirements(data,id)[0]||null;}
 export function ruleFor(data,id){
-  return data.settings?.find(x=>x?.kind==='weekly-slot'&&x.patientId===id&&x.active===true);
+  const patient=(data.patients||[]).find(p=>p.id===id),retirement=scheduleRetirementFor(data,id);
+  if(patient&&!patientCanSchedule(patient))return undefined;
+  return data.settings?.find(x=>x?.kind==='weekly-slot'&&x.patientId===id&&x.active===true&&(!retirement||String(x.updatedAt||'')>String(patient?.reactivatedAt&&patient.reactivatedAt>retirement.authorizedAt?patient.reactivatedAt:retirement.authorizedAt)));
+}
+// Calendar metadata is not attendance. Never resurrect old, unlinked series
+// after patient reactivation. New deliberate platform appointments may link
+// by their stable identity, not by date or title alone.
+export function calendarRetirementAllows(data,patient,parts,event,stable){
+ if(!patient?.id||!parts?.date)return false;
+ const retirement=scheduleRetirementFor(data,patient.id);
+ if(['Inativo','Encerrado','Arquivado'].includes(patient.status)){const limit=retirement?.cutoff||String(patient.inactiveAt||patient.careEndedAt||'').slice(0,10);return Boolean(stable&&stable.patientId===patient.id&&limit&&(retirement?.cutoffExclusive?parts.date<=limit:parts.date<limit));}
+ if(!retirement)return true;
+ const retiredDate=scheduleRetirements(data,patient.id).some(e=>e.cutoffExclusive?parts.date>e.cutoff:parts.date>e.cutoff||parts.date===e.cutoff&&parts.time>e.cutoffTime);
+ if(!retiredDate)return true;
+ if(stable&&stable.patientId===patient.id&&stable.id&&String(stable.createdAt||'')>retirement.authorizedAt&&(!patient.reactivatedAt||String(stable.createdAt)>=patient.reactivatedAt))return true;
+ // An old recurring event may expose a newly generated instance id.
+ // Without authentic series provenance, require an explicit platform booking.
+ if(event?.recurringEventId||!event?.created)return false;
+ const era=String(patient.reactivatedAt||retirement.authorizedAt);
+ return Number.isFinite(Date.parse(event.created))&&Date.parse(event.created)>Date.parse(era)&&(!patient.reactivatedAt||parts.date>=patient.reactivatedAt.slice(0,10));
 }
 export function describeRule(rule){
   return days[rule.day]+' às '+rule.time;

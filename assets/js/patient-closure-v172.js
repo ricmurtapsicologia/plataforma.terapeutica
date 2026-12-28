@@ -1,5 +1,5 @@
 import {data,runtime,selectedPatient,todayISO,nowISO} from './state.js';
-import {putEncrypted,bulkPutEncryptedAtomic} from './database.js';
+import {putEncrypted,bulkPutEncryptedAtomic,beginOwnerScheduleRetirement,authorizeOwnerScheduleRetirement,cancelOwnerScheduleRetirement} from './database.js';
 import {appointmentIsPerformed,appointmentIsCancelled} from './payment-status-v322.mjs';
 import {linkedRecords} from './clinical-documentation-policy-v374.mjs';
 import {modal,closeModal,toast,fmtDate,esc} from './ui.js';
@@ -41,15 +41,39 @@ async function saveStatusAndAgenda(p,status,date,cancel){
   try{await addActivity(status==='Inativo'?'Paciente inativado':'Atendimento encerrado',{entity:'patients',patientId:p.id,entityId:p.id,details:'Histórico preservado; '+rows.length+' agendamento(s) futuro(s) cancelado(s).'})}catch(error){console.warn('Auditoria de status:',error?.message||error)}
   return rows.length;
 }
-function showInactivationModal(){
-  const p=selectedPatient();assert(p&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
-  const count=appointmentsFromClosure(p.id,todayISO()).length;
-  modal('Inativar paciente',`<p>Retira o paciente do acompanhamento ativo. Prontuários, anamnese, plano, pagamentos e histórico serão preservados.</p><label class="flex gap-8 mt-12"><input type="checkbox" id="rm-inactivate-cancel" checked>Cancelar ${count} agendamento(s) futuro(s) ainda não realizado(s)</label><p class="small muted mt-12">A sincronização com a agenda depende da conexão Google. A reativação não recria sessões.</p>`,`<button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="confirm-inactivate-patient" data-id="${esc(p.id)}">Confirmar inativação</button>`);
+function showCleanupModal(){
+ const p=selectedPatient();assert(p?.status==='Inativo','Selecione um paciente inativo.');
+ modal('Revisar agenda de paciente inativo',`<p>Informe a data do último atendimento que deve permanecer. Nenhuma sessão real, pagamento confirmado ou conteúdo clínico será excluído.</p><div class="field mt-12"><label for="rm-last-attendance">Último atendimento (manter esta data)</label><input id="rm-last-attendance" class="input" type="date" max="${todayISO()}" required></div><p class="small muted">A revisão considera somente datas estritamente posteriores à data escolhida. Não altera o Google Calendar.</p>`,
+ `<button type="button" class="btn secondary" data-action="close-modal">Cancelar</button><button type="button" class="btn" data-action="review-inactive-schedule" data-id="${esc(p.id)}">Conferir agenda</button>`);
 }
-async function inactivatePatient(id){
-  const p=selectedPatient();assert(p&&p.id===id&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
-  const count=await saveStatusAndAgenda(p,'Inativo',todayISO(),Boolean(q('#rm-inactivate-cancel')?.checked));
-  closeModal();runtime.patientTab='summary';window.__rmRender?.();toast('Paciente inativado. Histórico preservado. '+count+' agendamento(s) cancelado(s).','success');
+async function showScheduleRetirementPreview(id,mode,cutoff){
+ const p=selectedPatient();assert(p&&p.id===id,'Selecione o cadastro.');
+ const plan=await beginOwnerScheduleRetirement(id,{mode,cutoff});
+ if(selectedPatient()?.id!==id){cancelOwnerScheduleRetirement(plan.token);throw Error('Seleção alterada. Reabra a revisão.');}
+ const title=mode==='inactivate'?'Inativar paciente':'Confirmar limpeza da agenda';
+ modal(title,`<p>${mode==='inactivate'?'O cadastro será inativado; a recorrência será encerrada.':'O cadastro permanece inativo; a recorrência será encerrada.'}</p><div class="notice warning"><strong>${plan.eligible}</strong> sessão(ões) sem presença confirmada, pagamento efetivo ou conteúdo clínico serão excluídas. <strong>${plan.protected}</strong> protegida(s) ou ambígua(s) serão mantidas. <strong>${plan.rules}</strong> regra(s) semanal(is) será(ão) desativada(s).</div><p class="small muted">Somente marcadores comprovadamente vazios vinculados poderão acompanhar a exclusão (${plan.emptyRecords} prontuário(s) vazio(s), ${plan.emptyPayments} lançamento(s) vazio(s)). Os registros reais, histórico e dados de outros pacientes ficam preservados. O Google Calendar externo não será apagado. Reativar o cadastro não recuperará as sessões excluídas.</p><div class="field mt-12"><label for="rm-schedule-retire-password">Senha do cofre</label><input id="rm-schedule-retire-password" type="password" class="input" autocomplete="off" required></div>`,
+ `<button type="button" class="btn secondary" data-action="close-modal">Cancelar</button><button type="button" class="btn danger" data-action="confirm-inactivate-patient" data-id="${esc(id)}" data-token="${esc(plan.token)}">${mode==='inactivate'?'Inativar e excluir sessões elegíveis':'Excluir sessões elegíveis'}</button>`);
+}
+async function showInactivationModal(){
+ const p=selectedPatient();assert(p&&!['Inativo','Encerrado','Arquivado','Profissional'].includes(p.status),'Paciente não está em acompanhamento.');
+ await showScheduleRetirementPreview(p.id,'inactivate',todayISO());
+}
+async function commitScheduleRetirement(element){
+ const p=selectedPatient(),id=element.dataset.id;assert(p?.id===id,'Seleção alterada.');
+ const input=q('#rm-schedule-retire-password');let password=input?.value||'';if(input)input.value='';
+ if(!password)throw Error('Confirme a senha do cofre.');
+ let result;
+ try{result=await authorizeOwnerScheduleRetirement(id,password,element.dataset.token)}finally{password=''}
+ if(runtime.locked||!runtime.dataReady)return;
+ upsertMemory('patients',[result.patient]);
+ const removeIds=new Set(result.deletedSessionIds);
+ data.appointments=data.appointments.filter(a=>!removeIds.has(a.id));
+ for(const a of result.retiredArtifacts)data[a.store]=data[a.store].filter(v=>v.id!==a.id);
+ for(const v of [...result.ruleValues,...result.auditValues]){
+  const i=data.settings.findIndex(x=>x.id===v.id);if(i<0)data.settings.push(v);else data.settings[i]=v;
+ }
+ closeModal();runtime.patientTab='summary';window.__rmRender?.();
+ toast((result.event.mode==='inactivate'?'Paciente inativado. ':'Agenda revisada. ')+result.event.summary.eligible+' sessão(ões) excluída(s). '+result.event.summary.protected+' protegida(s).','success');
 }
 
 function updateClosureCount(){
@@ -94,7 +118,8 @@ async function enforceClosedPatientScheduleInvariant(){
   let removed=0;
   try{
     for(const original of [...arr(data.patients)]){
-      if(original?.status==='Inativo'&&original.cancelOnInactivation===true&&ISO_DATE.test(original.inactiveAt||'')){removed+=await removeAppointmentsFromClosure(original.id,original.inactiveAt);continue;}
+      // Inactive scheduling requires explicit password-bound review; never change it on app/sync startup.
+      if(original?.status==='Inativo')continue;
       if(!isClosed(original))continue;
       const endDate=await normalizeClosedPatient(original);
       if(!endDate)continue;
@@ -248,9 +273,19 @@ document.addEventListener('click',async e=>{
     setTimeout(enhanceTransientModals,0);
     setTimeout(enhanceTransientModals,120);
   }
-  if(el.dataset.action==='inactivate-patient'||el.dataset.action==='confirm-inactivate-patient'){
+  if(el.dataset.action==='close-modal')cancelOwnerScheduleRetirement();
+  if(['inactivate-patient','cleanup-inactive-schedule','review-inactive-schedule','confirm-inactivate-patient'].includes(el.dataset.action)){
     e.preventDefault();e.stopImmediatePropagation();
-    try{if(el.dataset.action==='inactivate-patient')showInactivationModal();else{el.disabled=true;try{await inactivatePatient(el.dataset.id)}finally{if(el.isConnected)el.disabled=false}}}catch(err){toast(err.message||'Não foi possível inativar.','error')}return;
+    try{
+      if(el.dataset.action==='inactivate-patient')await showInactivationModal();
+      else if(el.dataset.action==='cleanup-inactive-schedule')showCleanupModal();
+      else if(el.dataset.action==='review-inactive-schedule')await showScheduleRetirementPreview(el.dataset.id,'cleanup',q('#rm-last-attendance')?.value||'');
+      else{
+        if(!e.isTrusted)throw Error('A confirmação deve ser feita pelo titular.');
+        if(el.disabled)return;el.disabled=true;
+        try{await commitScheduleRetirement(el)}finally{if(el.isConnected)el.disabled=false}
+      }
+    }catch(err){toast(err.message||'Não foi possível revisar a agenda.','error')}return;
   }
   if(el.dataset.action==='end-patient-care'){
     e.preventDefault();e.stopImmediatePropagation();
