@@ -69,6 +69,19 @@ async function run([file,expected,width,height,verifyDelete,verifyRetirement]){
     await until(()=>evaluate("document.querySelector('#toast-region').textContent.includes('Paciente inativado')"),12000,'confirmação da inativação sintética');
     if(!await evaluate("Promise.all([window.__fixtureRetirement.db.getDecryptedById('patients','p-ui',window.__fixtureRetirement.key),window.__fixtureRetirement.db.getDecryptedById('appointments','ui-future',window.__fixtureRetirement.key)]).then(([p,a])=>p?.status==='Inativo'&&!a)"))throw Error('Releitura sintética da inativação falhou.');
     console.log(file,width+'x'+height,'TRUSTED_RETIREMENT_UI_PASS');
+    await evaluate("window.__fixtureRetirement.selectCleanup()");
+    await click('#cleanup');
+    await until(()=>evaluate("Boolean(document.querySelector('#rm-last-attendance'))"),10000,'modal de revisão do inativo');
+    if(await evaluate("document.querySelector('#rm-last-attendance').value!==''||Boolean(document.querySelector('#rm-schedule-retire-password'))"))throw Error('Data de corte não foi deixada para confirmação pelo titular.');
+    await evaluate("document.querySelector('#rm-last-attendance').value='2000-01-10'");
+    await click('[data-action="review-inactive-schedule"]');
+    await until(()=>evaluate("Boolean(document.querySelector('#rm-schedule-retire-password'))"),10000,'prévia com senha da revisão');
+    if(!await evaluate("document.querySelector('#modal-root').textContent.includes('1 sessão(ões)')&&document.querySelector('#modal-root').textContent.includes('1 protegida(s)')"))throw Error('Contagem da prévia da revisão incorreta.');
+    await evaluate("document.querySelector('#rm-schedule-retire-password').value='SYNTHETIC-V421-TEST'");
+    await click('[data-action="confirm-inactivate-patient"]');
+    await until(()=>evaluate("document.querySelector('#toast-region').textContent.includes('Agenda revisada')"),12000,'confirmação de revisão sintética');
+    if(!await evaluate("Promise.all([window.__fixtureRetirement.db.getDecryptedById('patients','p-ui-inactive',window.__fixtureRetirement.key),...['ui-cutoff','ui-after','ui-protected'].map(id=>window.__fixtureRetirement.db.getDecryptedById('appointments',id,window.__fixtureRetirement.key))]).then(([p,cut,after,prot])=>p?.status==='Inativo'&&Boolean(cut)&&!after&&Boolean(prot))"))throw Error('Releitura sintética da revisão falhou.');
+    console.log(file,width+'x'+height,'TRUSTED_CLEANUP_UI_PASS');
    }
   }
  }catch(error){console.error(file,width+'x'+height,error.message);if(stderr)console.error(stderr);throw error}

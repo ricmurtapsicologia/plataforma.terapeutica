@@ -1,4 +1,4 @@
-<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Retirement synthetic probe</title><div id="main-content"></div><div id="modal-root"></div><div id="toast-region"></div><button id="inactivate" data-action="inactivate-patient">Inativar paciente</button><pre id="result">RUNNING</pre>
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Retirement synthetic probe</title><div id="main-content"></div><div id="modal-root"></div><div id="toast-region"></div><button id="inactivate" data-action="inactivate-patient">Inativar paciente</button><button id="cleanup" data-action="cleanup-inactive-schedule">Revisar agenda</button><pre id="result">RUNNING</pre>
 <script type="module">
 if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))throw Error('Somente teste sintético local.');
 import * as db from '../assets/js/database.js';
@@ -13,10 +13,10 @@ const person=(id,status='Ativo')=>({id,status,name:'Cadastro fictício '+id,sess
 const session=(id,patientId,date,extra={})=>({id,clinicalSessionId:id+'-session',patientId,date,time:'10:00',status:'Agendada',attendanceStatus:'',createdAt:'2000-01-01T00:00:00Z',updatedAt:'2000-01-01T00:00:00Z',...extra});
 try{
  const vault=await db.createVault(password),key=vault.key;runtime.key=key;runtime.locked=false;runtime.dataReady=true;runtime.route='patients';
- const p=person('p-fiction'),inactive=person('p-inactive','Inativo'),other=person('p-other'),zero=person('p-zero'),ui=person('p-ui');
- const people=[p,inactive,other,zero,ui];await db.bulkPutEncrypted('patients',people,key);
+ const p=person('p-fiction'),inactive=person('p-inactive','Inativo'),other=person('p-other'),zero=person('p-zero'),ui=person('p-ui'),uiInactive=person('p-ui-inactive','Inativo');
+ const people=[p,inactive,other,zero,ui,uiInactive];await db.bulkPutEncrypted('patients',people,key);
  const future='2099-01-10',cut='2000-01-10';
- const candidates=[session('future-clear',p.id,future,{status:'Realizada',calendarEventId:'synthetic-calendar-old',value:180,paymentStatus:'Não pago'}),session('future-present',p.id,'2099-01-11',{attendanceStatus:'Presente',status:'Realizada'}),session('future-paid',p.id,'2099-01-12'),session('future-clinical',p.id,'2099-01-13'),session('future-marker',p.id,'2099-01-14'),session('history',p.id,'2000-01-01'),session('independent',other.id,future),session('last-date',inactive.id,cut),session('after-cut',inactive.id,'2000-01-11'),session('protected-after-cut',inactive.id,'2000-01-12',{status:'Realizada',attendanceStatus:'Presente'}),session('ui-future',ui.id,future)];
+ const candidates=[session('future-clear',p.id,future,{status:'Realizada',calendarEventId:'synthetic-calendar-old',value:180,paymentStatus:'Não pago'}),session('future-present',p.id,'2099-01-11',{attendanceStatus:'Presente',status:'Realizada'}),session('future-paid',p.id,'2099-01-12'),session('future-clinical',p.id,'2099-01-13'),session('future-marker',p.id,'2099-01-14'),session('history',p.id,'2000-01-01'),session('independent',other.id,future),session('last-date',inactive.id,cut),session('after-cut',inactive.id,'2000-01-11'),session('protected-after-cut',inactive.id,'2000-01-12',{status:'Realizada',attendanceStatus:'Presente'}),session('ui-future',ui.id,future),session('ui-cutoff',uiInactive.id,cut),session('ui-after',uiInactive.id,'2000-01-11'),session('ui-protected',uiInactive.id,'2000-01-12',{status:'Realizada',attendanceStatus:'Presente'})];
  await db.bulkPutEncrypted('appointments',candidates,key);
  const rule={id:'weekly_slot_'+p.id,kind:'weekly-slot',patientId:p.id,active:true,day:1,from:'2000-01-01',time:'10:00',updatedAt:'2000-01-01T00:00:00Z'};
  const otherRule={...rule,id:'weekly_slot_'+other.id,patientId:other.id};
@@ -91,7 +91,7 @@ try{
  const btn=await until(()=>document.querySelector('[data-action="confirm-inactivate-patient"]'));
  assert(document.querySelector('#rm-schedule-retire-password')&&document.querySelector('#modal-root').textContent.includes('1 sessão(ões)'), 'inactivation preview/password absent');
  btn.click();assert((await db.getDecryptedById('patients',ui.id,key)).status==='Ativo','untrusted confirmation accepted');
- window.__fixtureRetirement={db,key,count};
+ window.__fixtureRetirement={db,key,count,selectCleanup:()=>{runtime.selectedPatientId=uiInactive.id}};
  result.textContent='SCHEDULE_RETIREMENT_V421_PASS '+count;
 }catch(error){result.textContent='SCHEDULE_RETIREMENT_V421_FAIL '+error.message;throw error}
 </script></html>
