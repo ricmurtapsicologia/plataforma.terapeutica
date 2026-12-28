@@ -534,7 +534,7 @@ export async function authorizeClinicalArchive(store,id,password,reason,token){
 }
 
 
-// V419: owner-only deletion of an appointment without confirmed attendance,
+// V420: owner-only deletion of an appointment without confirmed attendance,
 // actual payment or clinical content. Booking status alone is not attendance.
 // Only positively identified, content-free ancillary shells may be retired.
 // The original generic durable policy is unchanged.
@@ -548,15 +548,25 @@ const exactSessionLink=(value,session)=>linkIds(value).some(id=>[session.id,sess
 const clean=value=>String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
 const blank=value=>value==null||value===false||value===''||(typeof value==='string'&&!value.trim())||(Array.isArray(value)&&!value.length);
 const onlyFields=(value,allowed)=>Object.entries(value).every(([k,v])=>allowed.includes(k)||blank(v));
-const BOOKING_STATUS=new Set(['','agendada','aguardando confirmacao','confirmada','cancelada','remarcada']);
-const NO_PRESENCE=new Set(['','faltou','desmarcou']);
+const BOOKING_STATUS=new Set(['','agendada','aguardando confirmacao','confirmada','cancelada','remarcada','realizada']);
+const NO_PRESENCE=new Set(['','nao marcada','faltou','desmarcou']);
 const NO_PAYMENT=new Set(['','pendente','nao pago','nao informado','sem cobranca']);
-function assertOwnerEligibleSession(session,row,{allowBookingFlag=false}={}){
+// The generic durability policy remains conservative for automatic writes.
+ // For the authenticated individual deletion only, distinguish a stored
+ // booking status from actual or ambiguous attendance/clinical evidence.
+ export function ownerSessionAttendanceEvidence(session){
+  const attendance=clean(session?.attendanceStatus),evidence=clean(session?.attendanceEvidence);
+  if(['presente','compareceu'].includes(attendance))return 'confirmed';
+  if(session?.gemini?.attendanceVerified===true&&(session.gemini.fileId||(session.source?.type==='google-meet-gemini'&&session.source.fileId)))return 'confirmed';
+  if(!NO_PRESENCE.has(attendance)||session?.gemini?.fileId||(Array.isArray(session?.gemini?.fileIds)&&session.gemini.fileIds.length)||session?.gemini?.attendanceVerified||session?.gemini?.attendanceVerifiedAt||/gemini|meet-notes/i.test(String(session?.source?.type||session?.source?.kind||''))||(!blank(session?.source?.fileId)&&session.source?.type!=='google-calendar')||!['','calendar','platform'].includes(evidence)||session?.sessionStartedAt||session?.sessionEndedAt||!blank(session?.clinicalSessionState)||!blank(session?.sessionEndSource)||Number(session?.actualDurationMinutes)>0||['presente','compareceu'].includes(clean(session?.sessionPreviousAttendanceStatus))||['presente','compareceu'].includes(clean(session?.gemini?.previousAttendance?.attendanceStatus))||((!attendance||attendance==='nao marcada')&&evidence!=='calendar'&&(!blank(session?.attendanceUpdatedAt)||evidence==='platform')))return 'ambiguous';
+  return 'none';
+ }
+ function assertOwnerEligibleSession(session,row,{allowBookingFlag=false,legacyPolicy=false}={}){
  const attendance=clean(session.attendanceStatus),status=clean(session.status);
- if(!NO_PRESENCE.has(attendance)||status==='realizada'||evidenceRank(session)>=2||session.gemini?.fileId||(Array.isArray(session.gemini?.fileIds)&&session.gemini.fileIds.length)||session.gemini?.attendanceVerified||/gemini|meet-notes/i.test(String(session.source?.type||session.source?.kind||''))||(!blank(session.source?.fileId)&&session.source?.type!=='google-calendar')||clean(session.attendanceEvidence)==='gemini'||session.sessionStartedAt||session.sessionEndedAt||!blank(session.clinicalSessionState)||Number(session.actualDurationMinutes)>0)throw Error('Exclusão bloqueada: presença confirmada, sessão realizada/em atendimento ou evidência clínica. O histórico consolidado não será removido.');
+ if(legacyPolicy?(!NO_PRESENCE.has(attendance)||status==='realizada'||evidenceRank(session)>=2||session.gemini?.fileId||(Array.isArray(session.gemini?.fileIds)&&session.gemini.fileIds.length)||session.gemini?.attendanceVerified||/gemini|meet-notes/i.test(String(session.source?.type||session.source?.kind||''))||(!blank(session.source?.fileId)&&session.source?.type!=='google-calendar')||clean(session.attendanceEvidence)==='gemini'||session.sessionStartedAt||session.sessionEndedAt||!blank(session.clinicalSessionState)||Number(session.actualDurationMinutes)>0):ownerSessionAttendanceEvidence(session)!=='none')throw Error('Exclusão bloqueada: presença confirmada, sessão realizada/em atendimento ou evidência clínica. O histórico consolidado não será removido.');
  if(!BOOKING_STATUS.has(status))throw Error('Exclusão bloqueada: situação da sessão desconhecida.');
  if(session.paymentReconciled===true||!blank(session.paymentReconciliationSource)||!blank(session.paidAt)||!NO_PAYMENT.has(clean(session.paymentStatus)))throw Error('Exclusão bloqueada: pagamento confirmado ou situação financeira desconhecida.');
- if(row?.protectedFinal||(row?.protectedDurable&&!allowBookingFlag))throw Error('Exclusão bloqueada: sessão consolidada.');
+ if(row?.protectedFinal||(row?.protectedDurable&&(!allowBookingFlag||(!legacyPolicy&&!['confirmada','realizada'].includes(status)))))throw Error('Exclusão bloqueada: sessão consolidada.');
 }
 function emptyRecordShell(value,session,row){
  if(row?.protectedFinal||row?.protectedDurable||isValidatedRecord(value)||clean(value.status)!=='rascunho'||value.patientId!==session.patientId||value.date!==session.date||(!blank(value.time)&&value.time!==session.time)||!exactSessionLink(value,session)||linkIds(value).some(id=>![session.id,session.clinicalSessionId].includes(id)))return false;
@@ -623,10 +633,10 @@ async function assertOwnerDeletionSafe(local,remote,key){
   for(const id of deleted){
    const event=events.get(id);
    if(!event)throw Error('Sincronização bloqueada: auditoria da exclusão individual ausente.');
-   const policy2=event.eligibilityVersion===2;
+   const policy2=event.eligibilityVersion===2,policy3=event.eligibilityVersion===3;
    const row=(snapshot.stores?.appointments||[]).find(r=>r.id===id),value=domain.appointments.find(a=>a.id===id);
    const original={id,clinicalSessionId:event.clinicalSessionId||id,patientId:event.patientId,date:event.targetDate,time:event.targetTime};
-   if(!policy2){
+   if(!policy2&&!policy3){
     if(row?.protectedFinal||row?.protectedDurable)throw Error('Sincronização bloqueada: exclusão individual conflita com histórico consolidado.');
     await ownerArtifacts(snapshot,domain,original);
     if(value){if(value.patientId!==original.patientId||value.date!==original.date||value.time!==original.time)throw Error('Sincronização bloqueada: sessão excluída foi alterada em outro dispositivo.');await ownerArtifacts(snapshot,domain,value);if(protectedSession(domain,value)||isDurableClinicalValue('appointments',value))throw Error('Sincronização bloqueada: exclusão individual conflita com histórico consolidado.');}
@@ -637,8 +647,9 @@ async function assertOwnerDeletionSafe(local,remote,key){
    if(approved.size!==event.retiredArtifacts.length||[...approved.values()].some(a=>!['records','payments'].includes(a.store)||!a.id||typeof a.digest!=='string'||!allTombs.some(t=>t.storeName===a.store&&t.id===a.id&&t.permanent===true&&t.ownerSessionArtifactDelete===id)))throw Error('Sincronização bloqueada: auditoria ou exclusão de marcador incompleta.');
    if(event.calendarEventId&&(domain.appointments||[]).some(a=>a.id!==id&&a.calendarEventId===event.calendarEventId))throw Error('Sincronização bloqueada: evento da sessão excluída reapareceu com outra identidade.');
    if(value){
-    if(await sha256(stable(value))!==event.targetDigest||row?.protectedFinal||(row?.protectedDurable&&!event.targetWasProtected&&clean(value.status)!=='confirmada'))throw Error('Sincronização bloqueada: exclusão individual conflita com sessão alterada/consolidada.');
-    assertOwnerEligibleSession(value,row,{allowBookingFlag:event.targetWasProtected===true||clean(value.status)==='confirmada'});
+    const bookingOnly=clean(value.status)==='confirmada'||(policy3&&clean(value.status)==='realizada');
+     if(await sha256(stable(value))!==event.targetDigest||row?.protectedFinal||(row?.protectedDurable&&!event.targetWasProtected&&!bookingOnly))throw Error('Sincronização bloqueada: exclusão individual conflita com sessão alterada/consolidada.');
+    assertOwnerEligibleSession(value,row,{allowBookingFlag:event.targetWasProtected===true||bookingOnly,legacyPolicy:policy2});
    }
    const found=await ownerArtifacts(snapshot,domain,value||original,{permitShells:true});
    for(const a of found){const auth=approved.get(tombKey(a.store,a.id));if(!auth||auth.digest!==a.digest)throw Error('Sincronização bloqueada: novo registro vinculado ou marcador modificado após a exclusão.');}
@@ -686,7 +697,7 @@ export async function authorizeOwnerSessionDelete(id,password,token){
  assertOwnerEligibleSession(target,current,{allowBookingFlag:true});
  const artifacts=await ownerArtifacts(snapshot,await readSessionDomain(snapshot,key),target,{permitShells:true});
  if(stable(artifacts)!==stable(request.artifacts))throw Error('Vínculos da sessão mudaram; reabra a exclusão.');
- const at=new Date().toISOString(),eventId='clinical_session_delete_'+crypto.randomUUID(),event={id:eventId,kind:'clinical-owner-session-delete-v1',eligibilityVersion:2,targetStore:'appointments',targetId:id,clinicalSessionId:target.clinicalSessionId||id,patientId:target.patientId,targetDate:target.date,targetTime:target.time,targetDigest:await sha256(stable(target)),targetWasProtected:current.protectedDurable===true,calendarEventId:target.calendarEventId||'',retiredArtifacts:artifacts,authorizedAt:at,createdAt:at,updatedAt:at};
+ const at=new Date().toISOString(),eventId='clinical_session_delete_'+crypto.randomUUID(),event={id:eventId,kind:'clinical-owner-session-delete-v1',eligibilityVersion:3,targetStore:'appointments',targetId:id,clinicalSessionId:target.clinicalSessionId||id,patientId:target.patientId,targetDate:target.date,targetTime:target.time,targetDigest:await sha256(stable(target)),targetWasProtected:current.protectedDurable===true,calendarEventId:target.calendarEventId||'',retiredArtifacts:artifacts,authorizedAt:at,createdAt:at,updatedAt:at};
  const encrypted=await encryptJson(key,event,'settings:'+eventId);
  assertMutationAllowed();
  const db=await openDatabase(),names=['meta',...STORE_NAMES],tx=db.transaction(names,'readwrite'),done=txDone(tx);

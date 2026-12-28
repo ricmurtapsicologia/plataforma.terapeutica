@@ -1,6 +1,6 @@
 import {validateSlot} from './weekly-schedule-v414.mjs';
 import {data,runtime,patientById,nowISO,todayISO} from './state.js';
-import {putEncrypted,getDecryptedById,beginOwnerSessionDelete,cancelOwnerSessionDelete,authorizeOwnerSessionDelete} from './database.js';
+import {putEncrypted,getDecryptedById,beginOwnerSessionDelete,cancelOwnerSessionDelete,authorizeOwnerSessionDelete,ownerSessionAttendanceEvidence} from './database.js';
 import {openWhatsApp} from './communications.js';
 import {modal,closeModal,toast,esc,fmtDate,money} from './ui.js';
 import {paymentStateForAppointment} from './payment-status-v322.mjs';
@@ -48,13 +48,14 @@ function showManage(id){
   const a=appointmentById(id);if(!a)throw new Error('Sessão não localizada.');
   const p=patientById(a.patientId),payment=paymentFor(a),attendance=a.attendanceStatus||'';
   const paymentLabel=payment.label||'Não informado';
+  const evidence=ownerSessionAttendanceEvidence(a),statusLabel=a.status==='Realizada'&&evidence!=='confirmed'?(evidence==='none'?'Realizada sem presença confirmada':'Realizada · evidência clínica a conferir'):(a.status||'—');
   const paymentAction=payment.payment?'Abrir lançamento financeiro':'Registrar pagamento';
   modal(`Sessão — ${patientName(p)}`,
     `<div class="agenda-session-summary">
       <div><span>Data</span><strong>${esc(fmtDate(a.date))}</strong></div>
       <div><span>Horário</span><strong>${esc(a.time||'—')}</strong></div>
       <div><span>Modalidade</span><strong>${esc(a.modality||'—')}</strong></div>
-      <div><span>Status</span><strong>${esc(a.status||'—')}</strong></div>
+      <div><span>Status</span><strong>${esc(statusLabel)}</strong></div>
       <div><span>Presença</span><strong>${esc(attendance||'Não marcada')}</strong></div>
       <div><span>Pagamento</span><strong class="agenda-payment-value ${esc(payment.code)}">${esc(paymentLabel)}</strong></div>
     </div>
@@ -74,7 +75,7 @@ function showManage(id){
       <button class="btn secondary" type="button" data-action="agenda-payment-v330" data-id="${esc(a.id)}">${esc(paymentAction)} · ${esc(paymentLabel)}</button>
     </div><div class="small muted mt-8">Valor de referência: ${esc(money(p?.value||0))}</div></section>
     <section class="agenda-action-section agenda-danger-zone"><div class="section-label">Área destrutiva</div><div class="flex gap-8 wrap">
-      ${(data.settings||[]).some(x=>x.kind==='clinical-owner-archive-v1'&&x.targetStore==='appointments'&&x.targetId===a.id)?'<span class="badge">Arquivamento autorizado · histórico preservado</span>':`<button class="btn danger" type="button" data-action="clinical-archive-request-v407" data-store="appointments" data-id="${esc(a.id)}">Arquivar sessão com senha</button>`}
+      ${(data.settings||[]).some(x=>x.kind==='clinical-owner-archive-v1'&&x.targetStore==='appointments'&&x.targetId===a.id)?'<span class="badge">Arquivamento autorizado · histórico preservado</span>':''}
       <button class="btn danger" type="button" data-action="agenda-delete-request-v330" data-id="${esc(a.id)}">Excluir sessão com senha</button>
     </div><p class="small muted">Sessões sem presença confirmada, pagamento efetivo ou conteúdo clínico podem ser removidas; marcadores vazios não bloqueiam.</p></section>`,
     `<button class="btn secondary" type="button" data-action="close-modal">Fechar</button>`,true);
